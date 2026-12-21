@@ -9,8 +9,9 @@ import {
   getEventAllocations,
   saveEventAllocation,
   getEventTransactions,
-  createEventTransaction
+  createEventTransaction,
 } from '@/lib/services/eventService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,55 +22,57 @@ export async function GET(req: NextRequest) {
     const eventId = searchParams.get('eventId') || undefined;
 
     if (type === 'allocations') {
-      const allocations = await getEventAllocations(eventId).catch(() => []);
-      return NextResponse.json({ success: true, allocations });
+      const allocations = await getEventAllocations(eventId);
+      return NextResponse.json({ success: true, dbConnected: true, allocations });
     }
 
     if (type === 'transactions') {
-      const transactions = await getEventTransactions(eventId).catch(() => []);
-      return NextResponse.json({ success: true, transactions });
+      const transactions = await getEventTransactions(eventId);
+      return NextResponse.json({ success: true, dbConnected: true, transactions });
     }
 
     const includeDeleted = searchParams.get('includeDeleted') === 'true';
     const branchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
-    const events = await getEvents(includeDeleted, branchId).catch(() => []);
-    return NextResponse.json({ success: true, events: events || [], dbConnected: !!process.env.DATABASE_URL });
-  } catch (error: any) {
-    return NextResponse.json({ success: true, events: [], dbConnected: !!process.env.DATABASE_URL, error: error?.message }, { status: 200 });
+    const events = await getEvents(includeDeleted, branchId);
+    return NextResponse.json({ success: true, events: events || [], dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch events.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json();
     if (body.action === 'restore' && body.id) {
       const success = await restoreEventService(body.id);
-      return NextResponse.json({ success });
+      if (!success) {
+        return NextResponse.json({ success: false, dbConnected: true, error: 'Event not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, dbConnected: true });
     }
 
     if (body.type === 'allocation') {
       const allocation = await saveEventAllocation(body.data || body);
-      return NextResponse.json({ success: true, allocation }, { status: 201 });
+      return NextResponse.json({ success: true, dbConnected: true, allocation }, { status: 201 });
     }
 
     if (body.type === 'transaction') {
       const transaction = await createEventTransaction(body.data || body);
-      return NextResponse.json({ success: true, transaction }, { status: 201 });
+      return NextResponse.json({ success: true, dbConnected: true, transaction }, { status: 201 });
     }
 
-    const event = await createEvent(body).catch((err) => {
-      console.warn('Failed in createEvent:', err);
-      return null;
-    });
-    return NextResponse.json({ success: true, event }, { status: 201 });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    const event = await createEvent(body);
+    return NextResponse.json({ success: true, dbConnected: true, event }, { status: 201 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to save event.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json();
     const id = body.id;
     const updates = body.updates || body;
 
@@ -78,9 +81,13 @@ export async function PUT(req: NextRequest) {
     }
 
     const event = await updateEventService(id, updates);
-    return NextResponse.json({ success: true, event });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    if (!event) {
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Event not found' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, dbConnected: true, event });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to update event.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -99,8 +106,13 @@ export async function DELETE(req: NextRequest) {
       ? await permanentDeleteEventService(id)
       : await softDeleteEventService(id, deletedBy);
 
-    return NextResponse.json({ success, isPermanent: permanent });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 200 });
+    if (!success) {
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Event not found' }, { status: 404 });
+    }
+
+    return NextResponse.json({ success: true, isPermanent: permanent, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to delete event.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

@@ -5,6 +5,7 @@ import {
   updateSupplierService,
   deleteSupplierService,
 } from '@/lib/services/supplierService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,17 +16,15 @@ export async function GET() {
       { success: true, suppliers, dbConnected },
       { headers: { 'Cache-Control': 'no-store' } }
     );
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, suppliers: [], error: error?.message || 'Failed to fetch suppliers' },
-      { status: 500 }
-    );
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch suppliers.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json();
     if (!body?.name || !String(body.name).trim()) {
       return NextResponse.json(
         { success: false, error: 'Supplier name is required' },
@@ -33,18 +32,16 @@ export async function POST(req: NextRequest) {
       );
     }
     const supplier = await createSupplierService(body);
-    return NextResponse.json({ success: true, supplier }, { status: 201 });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to create supplier' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, supplier, dbConnected: true }, { status: 201 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to create supplier.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json();
     const id = body?.id;
     const updates = body?.updates || body;
     if (!id) {
@@ -52,14 +49,12 @@ export async function PUT(req: NextRequest) {
     }
     const supplier = await updateSupplierService(id, updates);
     if (!supplier) {
-      return NextResponse.json({ success: false, error: 'Supplier not found' }, { status: 404 });
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Supplier not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, supplier });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to update supplier' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, supplier, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to update supplier.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -72,13 +67,11 @@ export async function DELETE(req: NextRequest) {
     }
     const success = await deleteSupplierService(id);
     if (!success) {
-      return NextResponse.json({ success: false, error: 'Supplier not found' }, { status: 404 });
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Supplier not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to delete supplier' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to delete supplier.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

@@ -6,6 +6,7 @@ import {
   emptyRecycleBinService,
 } from '@/lib/services/recycleBinService';
 import { RecycleItemType } from '@/types';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,10 +20,10 @@ export async function GET(req: NextRequest) {
       items = items.filter(i => i.type === filterType);
     }
 
-    return NextResponse.json({ success: true, items, count: items.length });
-  } catch (error: any) {
-    console.error('Failed to get recycle bin items:', error);
-    return NextResponse.json({ success: true, items: [], count: 0, error: error?.message }, { status: 200 });
+    return NextResponse.json({ success: true, dbConnected: true, items, count: items.length });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch recycle bin items.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -36,18 +37,21 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'type and id are required to restore' }, { status: 400 });
       }
       const success = await restoreRecycleItemService(type, id);
-      return NextResponse.json({ success, message: 'Item restored successfully' });
+      if (!success) {
+        return NextResponse.json({ success: false, dbConnected: true, error: 'Item not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, dbConnected: true, message: 'Item restored successfully' });
     }
 
     if (action === 'empty') {
       const result = await emptyRecycleBinService(type);
-      return NextResponse.json({ success: true, deletedCount: result.count });
+      return NextResponse.json({ success: true, dbConnected: true, deletedCount: result.count });
     }
 
     return NextResponse.json({ success: false, error: 'Invalid action' }, { status: 400 });
-  } catch (error: any) {
-    console.error('Failed in recycle bin POST:', error);
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Recycle bin operation failed.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -58,7 +62,6 @@ export async function DELETE(req: NextRequest) {
     let id = searchParams.get('id');
 
     if (!id || !type) {
-      // Check JSON body
       try {
         const body = await req.json();
         type = type || body.type;
@@ -73,9 +76,12 @@ export async function DELETE(req: NextRequest) {
     }
 
     const success = await permanentDeleteRecycleItemService(type, id);
-    return NextResponse.json({ success, message: 'Item permanently deleted' });
-  } catch (error: any) {
-    console.error('Failed in recycle bin DELETE:', error);
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    if (!success) {
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Item not found' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, dbConnected: true, message: 'Item permanently deleted' });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to permanently delete recycle bin item.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

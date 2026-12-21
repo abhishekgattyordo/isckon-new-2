@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
-import { INITIAL_USERS, INITIAL_BRANCHES } from '../../data/initialData';
 import { UserProfile, Branch } from '../../types';
 import { GLOBAL_ALL_BRANCHES, isSuperAdmin } from '../../lib/authUtils';
 import {
@@ -55,11 +54,14 @@ export const LoginPage: React.FC = () => {
   const [remoteUsers, setRemoteUsers] = useState<UserProfile[]>([]);
   const [isLoadingStaff, setIsLoadingStaff] = useState(false);
 
+  const [staffLoadError, setStaffLoadError] = useState('');
+
   const loadStaffAccounts = async (): Promise<UserProfile[]> => {
     try {
       setIsLoadingStaff(true);
+      setStaffLoadError('');
       const res = await fetch('/api/users', { cache: 'no-store' });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success && Array.isArray(data.users)) {
         setRemoteUsers(data.users);
         if (refreshUsers) {
@@ -67,8 +69,11 @@ export const LoginPage: React.FC = () => {
         }
         return data.users;
       }
-    } catch (e) {
-      console.warn('Failed to load active staff accounts on login page:', e);
+      if (!res.ok) {
+        setStaffLoadError(data?.error || 'Unable to reach PostgreSQL database.');
+      }
+    } catch (e: any) {
+      setStaffLoadError(e?.message || 'Unable to load staff accounts.');
     } finally {
       setIsLoadingStaff(false);
     }
@@ -80,7 +85,7 @@ export const LoginPage: React.FC = () => {
     refreshBranches();
   }, []);
 
-  // Available staff accounts (prioritise live DB state; fallback to INITIAL_USERS only before load)
+  // Available staff accounts from live PostgreSQL state
   const availableUsers = useMemo(() => {
     const map = new Map<string, UserProfile>();
     if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
@@ -91,15 +96,11 @@ export const LoginPage: React.FC = () => {
       users.forEach(u => {
         map.set(u.email.toLowerCase().trim(), u);
       });
-    } else {
-      INITIAL_USERS.forEach(u => {
-        map.set(u.email.toLowerCase().trim(), u);
-      });
     }
     return Array.from(map.values()).filter(u => !u.isDeleted);
   }, [users, remoteUsers]);
 
-  const availableBranches = branches && branches.length > 0 ? branches : INITIAL_BRANCHES;
+  const availableBranches = branches && branches.length > 0 ? branches : [];
 
   // Forgot Password / Passcode Recovery States
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
@@ -147,22 +148,25 @@ export const LoginPage: React.FC = () => {
           permissions: ['dashboard', 'products', 'inward', 'inventory', 'barcode', 'pos', 'events', 'reports', 'settings', 'audit', 'recycle_bin']
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.user) {
+        setCreateSuperAdminError(data?.error || 'Could not create Super Admin account in PostgreSQL.');
+        return;
+      }
       setIsCreateSuperAdminModalOpen(false);
-      // Immediately log in with the new Super Admin credentials
       await login(cleanEmail, superAdminPasscode.trim(), 'all-branches');
     } catch (err: any) {
       console.error('Error creating super admin:', err);
-      // Fallback direct login
-      await login(superAdminEmail.trim().toLowerCase(), superAdminPasscode.trim(), 'all-branches');
+      setCreateSuperAdminError(err?.message || 'Unable to connect to PostgreSQL while creating Super Admin.');
     } finally {
       setIsCreatingSuperAdmin(false);
     }
   };
 
   // Calculate accessible branches for a given user
-  const getUserBranches = (targetUser: UserProfile): Branch[] => {
-    const activeBranches = availableBranches.filter(b => b.isActive !== false && b.status !== 'inactive');
+  const getUserBranches = (targetUser: UserProfile, branchListOverride?: Branch[]): Branch[] => {
+    const branchSource = branchListOverride && branchListOverride.length > 0 ? branchListOverride : availableBranches;
+    const activeBranches = branchSource.filter(b => b.isActive !== false && b.status !== 'inactive');
     if (isSuperAdmin(targetUser)) {
       return [GLOBAL_ALL_BRANCHES, ...activeBranches];
     }
@@ -207,57 +211,47 @@ export const LoginPage: React.FC = () => {
     setErrorMsg('');
 
     const clean = inputEmail.trim().toLowerCase();
-    const cleanNorm = clean.replace(/yy+/g, 'y');
-    let currentList = availableUsers;
 
     try {
-      const [usersFetch] = await Promise.all([
-        fetch('/api/users', { cache: 'no-store' }),
-        refreshBranches()
+      const [authRes, freshBranches] = await Promise.all([
+        fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: clean, password: inputPass }),
+        }),
+        refreshBranches(),
       ]);
-      const data = await usersFetch.json();
-      if (usersFetch.ok && data.success && Array.isArray(data.users)) {
-        setRemoteUsers(data.users);
-        if (refreshUsers) refreshUsers(data.users);
-        currentList = data.users;
+
+      const authData = await authRes.json().catch(() => ({}));
+
+      if (!authRes.ok || !authData?.success || !authData?.user) {
+        setIsSubmitting(false);
+        setErrorMsg(
+          authData?.error ||
+            'Invalid login credentials. Please verify your registered staff email and passcode.'
+        );
+        return;
       }
-    } catch (e) {
-      console.warn('Live user auth check failed:', e);
-    }
 
-    const found = currentList.find((u: UserProfile) => {
-      const uEmail = u.email.trim().toLowerCase();
-      const uNorm = uEmail.replace(/yy+/g, 'y');
-      return (uEmail === clean || uNorm === cleanNorm) && u.password === inputPass;
-    });
+      const authenticatedUser: UserProfile = authData.user;
+      const userBranches = getUserBranches(authenticatedUser, freshBranches);
+      setIsSubmitting(false);
 
-    setIsSubmitting(false);
-
-    if (!found) {
-      setErrorMsg('Invalid login credentials. Please use your registered staff email and passcode, or pick an active account below.');
-      return;
-    }
-
-    if (!found.isActive) {
-      setErrorMsg('This staff user account is currently deactivated. Please contact an administrator.');
-      return;
-    }
-
-    const userBranches = getUserBranches(found);
-
-    // Multi-Branch Flow: If user has multiple accessible branches, prompt for branch selection
-    if (userBranches.length > 1) {
-      setPendingUser({
-        user: found,
-        email: found.email,
-        pass: inputPass,
-        accessibleBranches: userBranches
-      });
-      setLoginStage('select_branch');
-    } else {
-      // Single Branch Flow: Directly authenticate into their assigned branch
-      const targetBranchId = userBranches[0]?.id || found.branchId;
-      login(found.email, inputPass, targetBranchId, found);
+      if (userBranches.length > 1) {
+        setPendingUser({
+          user: authenticatedUser,
+          email: authenticatedUser.email,
+          pass: inputPass,
+          accessibleBranches: userBranches,
+        });
+        setLoginStage('select_branch');
+      } else {
+        const targetBranchId = userBranches[0]?.id || authenticatedUser.branchId;
+        await login(authenticatedUser.email, inputPass, targetBranchId, authenticatedUser);
+      }
+    } catch (e: any) {
+      setIsSubmitting(false);
+      setErrorMsg(e?.message || 'Unable to connect to authentication server.');
     }
   };
 
@@ -272,13 +266,14 @@ export const LoginPage: React.FC = () => {
     handleAuthenticate(demoEmail, demoPass);
   };
 
-  const handleBranchSelect = (branch: Branch) => {
+  const handleBranchSelect = async (branch: Branch) => {
     if (!pendingUser) return;
     setIsSubmitting(true);
-    setTimeout(() => {
-      login(pendingUser.email, pendingUser.pass, branch.id, pendingUser.user);
+    try {
+      await login(pendingUser.email, pendingUser.pass, branch.id, pendingUser.user);
+    } finally {
       setIsSubmitting(false);
-    }, 250);
+    }
   };
 
   const handleBackToCredentials = () => {
@@ -292,9 +287,9 @@ export const LoginPage: React.FC = () => {
       e.preventDefault();
       e.stopPropagation();
     }
-    const defaultEmail = email.trim() || availableUsers[0]?.email || 'store.manager@aura-retail.org';
+    const defaultEmail = email.trim() || availableUsers[0]?.email || '';
     setForgotEmail(defaultEmail);
-    setSecurityPin('108108'); // Default temple security PIN
+    setSecurityPin('');
     setNewPasscode('');
     setConfirmPasscode('');
     setForgotError('');
@@ -320,8 +315,12 @@ export const LoginPage: React.FC = () => {
       try {
         setIsResetting(true);
         const res = await fetch('/api/users', { cache: 'no-store' });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setIsResetting(false);
+        if (!res.ok) {
+          setForgotError(data?.error || 'Database unavailable. Unable to verify staff account.');
+          return;
+        }
         if (data.success && Array.isArray(data.users)) {
           setRemoteUsers(data.users);
           if (refreshUsers) refreshUsers(data.users);
@@ -332,13 +331,15 @@ export const LoginPage: React.FC = () => {
             return uEmail === clean || uNorm === cleanNorm;
           });
         }
-      } catch (e) {
+      } catch (err: any) {
         setIsResetting(false);
+        setForgotError(err?.message || 'Unable to verify staff account with database.');
+        return;
       }
     }
 
     if (!found) {
-      setForgotError(`No registered staff account found matching "${forgotEmail}". Please pick one of the active staff accounts below.`);
+      setForgotError(`No registered staff account found matching "${forgotEmail}".`);
       return;
     }
 
@@ -351,8 +352,8 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setForgotError('');
 
-    if (securityPin.trim() !== '108108' && securityPin.trim().length < 4) {
-      setForgotError('Please enter a valid 6-digit Temple Security PIN (default is 108108).');
+    if (!securityPin.trim()) {
+      setForgotError('Please enter the Temple Security PIN.');
       return;
     }
 
@@ -361,8 +362,8 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
-    if (newPasscode.length < 4) {
-      setForgotError('Passcode must be at least 4 characters long.');
+    if (newPasscode.length < 6) {
+      setForgotError('Passcode must be at least 6 characters long.');
       return;
     }
 
@@ -374,12 +375,12 @@ export const LoginPage: React.FC = () => {
     setIsResetting(true);
 
     try {
-      const success = await resetUserPassword(forgotEmail, newPasscode.trim());
+      const success = await resetUserPassword(forgotEmail, newPasscode.trim(), securityPin.trim());
       setIsResetting(false);
       if (success) {
         setForgotStep('success');
       } else {
-        setForgotError('Failed to reset passcode. Please try again.');
+        setForgotError('Failed to reset passcode. Please verify your Temple Security PIN and try again.');
       }
     } catch (err: any) {
       setIsResetting(false);
@@ -455,11 +456,11 @@ export const LoginPage: React.FC = () => {
                 </p>
               </div>
 
-              {/* Error Message banner */}
-              {errorMsg && (
+              {/* Database connection or login error banner */}
+              {(errorMsg || staffLoadError) && (
                 <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 flex items-start gap-2.5 text-xs text-red-600 dark:text-red-400">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
+                  <span>{errorMsg || staffLoadError}</span>
                 </div>
               )}
 
@@ -796,7 +797,7 @@ export const LoginPage: React.FC = () => {
                       Temple Security PIN
                     </label>
                     <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 font-bold">
-                      PIN: 108108
+                      Authorized PIN Required
                     </span>
                   </div>
                   <div className="relative">
@@ -804,11 +805,11 @@ export const LoginPage: React.FC = () => {
                       <ShieldCheck className="w-4 h-4" />
                     </div>
                     <input
-                      type="text"
+                      type="password"
                       required
                       value={securityPin}
                       onChange={(e) => setSecurityPin(e.target.value)}
-                      placeholder="Enter 6-digit PIN (108108)"
+                      placeholder="Enter Temple Security PIN"
                       className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                     />
                   </div>
@@ -926,7 +927,7 @@ export const LoginPage: React.FC = () => {
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
               <span className="flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                <span>Security PIN: <strong>108108</strong></span>
+                <span>Verified by Server Security PIN</span>
               </span>
               <span className="font-mono text-[10px] text-slate-400">
                 Audit Logged

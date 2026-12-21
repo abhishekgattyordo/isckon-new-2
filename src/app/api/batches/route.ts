@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBatches, getActiveBatchPrice, getActiveBatchesForSku } from '@/lib/services/batchService';
+import { getBatches, getActiveBatchPrice } from '@/lib/services/batchService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,24 +12,19 @@ export async function GET(req: NextRequest) {
     const includeOutOfStock = url.searchParams.get('includeOutOfStock') !== 'false';
 
     const batches = await getBatches(includeOutOfStock, branchId);
+    const activeBatchPrice = sku ? await getActiveBatchPrice(sku) : undefined;
 
-    let activeBatchPrice: number | undefined;
-    if (sku) {
-      activeBatchPrice = await getActiveBatchPrice(sku);
-    }
-
-    return NextResponse.json({
-      success: true,
-      batches: batches || [],
-      activeBatchPrice,
-      dbConnected: !!process.env.DATABASE_URL
-    });
-  } catch (error: any) {
-    return NextResponse.json({
-      success: true,
-      batches: [],
-      dbConnected: !!process.env.DATABASE_URL,
-      error: error?.message
-    }, { status: 200 });
+    return NextResponse.json(
+      {
+        success: true,
+        batches: batches || [],
+        activeBatchPrice,
+        dbConnected: true,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch inventory batches.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

@@ -1,129 +1,131 @@
 import { WarehouseZone } from '../../types';
-import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
-import { MemoryDb } from '../dbStore';
-import { INITIAL_ZONES } from '../../data/initialData';
-import { calculateZoneStats } from '../warehouseUtils';
-
-// Initialize in-memory fallback
-if (MemoryDb.zones.length === 0) {
-  MemoryDb.zones = [...INITIAL_ZONES];
-}
+import { requireDatabase, handlePrismaError } from '../prisma';
 
 export async function getWarehouseZones(branchId?: string): Promise<WarehouseZone[]> {
   try {
-    if (canUseDatabase()) {
-      const dbZones = await prisma.warehouseZone.findMany({
-        orderBy: { code: 'asc' }
-      });
+    const db = requireDatabase();
+    const dbZones = await db.warehouseZone.findMany({
+      orderBy: { code: 'asc' },
+    });
 
-      if (dbZones && dbZones.length > 0) {
-        let mapped: WarehouseZone[] = dbZones.map((z: any) => ({
-          id: z.id,
-          code: z.code,
-          name: z.name,
-          description: z.description || '',
-          capacity: Number(z.capacityLimit) || 1000,
-          currentOccupancy: Number(z.currentOccupancyPercent) || 0,
-          tempType: 'ambient',
-          manager: z.managerInCharge || 'Store Manager',
-          activeSKUs: 0,
-          branchId: z.branchId || undefined,
-          branchName: z.branchName || undefined
-        }));
+    let mapped: WarehouseZone[] = dbZones.map(z => ({
+      id: z.id,
+      code: z.code,
+      name: z.name,
+      description: z.description || '',
+      capacity: Number(z.capacityLimit) || 1000,
+      currentOccupancy: Number(z.currentOccupancyPercent) || 0,
+      tempType: 'ambient',
+      manager: z.managerInCharge || 'Store Manager',
+      activeSKUs: 0,
+      branchId: z.branchId || undefined,
+      branchName: z.branchName || undefined,
+    }));
 
-        if (branchId && branchId !== '*') {
-          mapped = mapped.filter(z => !z.branchId || z.branchId === branchId);
-        }
-
-        return mapped;
-      }
-
-      // Auto-seed initial zones if database table is empty
-      for (const z of INITIAL_ZONES) {
-        try {
-          await prisma.warehouseZone.upsert({
-            where: { id: z.id },
-            update: {},
-            create: {
-              id: z.id,
-              code: z.code,
-              name: z.name,
-              description: z.description || null,
-              capacityLimit: Number(z.capacity) || 1000,
-              currentOccupancyPercent: 0,
-              managerInCharge: z.manager || 'Store Manager',
-              securityLevel: 'Standard',
-              branchId: z.branchId || 'branch-mayapur-hq',
-              branchName: z.branchName || 'Mayapur HQ Central'
-            }
-          });
-        } catch (e) {
-          handlePrismaError(`seedZone(${z.code})`, e);
-        }
-      }
-
-      const seeded = await prisma.warehouseZone.findMany({ orderBy: { code: 'asc' } });
-      return seeded.map((z: any) => ({
-        id: z.id,
-        code: z.code,
-        name: z.name,
-        description: z.description || '',
-        capacity: Number(z.capacityLimit) || 1000,
-        currentOccupancy: 0,
-        tempType: 'ambient',
-        manager: z.managerInCharge || 'Store Manager',
-        activeSKUs: 0,
-        branchId: z.branchId || undefined,
-        branchName: z.branchName || undefined
-      }));
+    if (branchId && branchId !== '*') {
+      mapped = mapped.filter(z => !z.branchId || z.branchId === branchId);
     }
+
+    return mapped;
   } catch (error) {
     handlePrismaError('getWarehouseZones', error);
   }
-
-  return MemoryDb.zones.length > 0 ? MemoryDb.zones : INITIAL_ZONES;
 }
 
 export async function createWarehouseZone(data: Partial<WarehouseZone>): Promise<WarehouseZone> {
-  const newZone: WarehouseZone = {
-    id: data.id || `zone-${Date.now()}`,
-    code: (data.code || `Z-${Math.floor(100 + Math.random() * 900)}`).toUpperCase(),
-    name: data.name || 'New Storage Zone',
-    description: data.description || '',
-    capacity: Number(data.capacity) || 1000,
-    currentOccupancy: 0,
-    tempType: data.tempType || 'ambient',
-    manager: data.manager || 'Store Manager',
-    activeSKUs: 0,
-    warehouseName: data.warehouseName,
-    aislesCount: data.aislesCount || 4,
-    shelvesPerAisle: data.shelvesPerAisle || 4,
-    location: data.location || '',
-    branchId: data.branchId,
-    branchName: data.branchName
-  };
+  const newId = data.id || `zone-${Date.now()}`;
+  const code = (data.code || `Z-${Math.floor(100 + Math.random() * 900)}`).toUpperCase();
+  const name = data.name || 'New Storage Zone';
+  const capacity = Number(data.capacity) || 1000;
+  const manager = data.manager || 'Store Manager';
 
   try {
-    if (canUseDatabase()) {
-      await prisma.warehouseZone.create({
-        data: {
-          id: newZone.id,
-          code: newZone.code,
-          name: newZone.name,
-          description: newZone.description || null,
-          capacityLimit: Number(newZone.capacity) || 1000,
-          currentOccupancyPercent: 0,
-          managerInCharge: newZone.manager,
-          securityLevel: 'Standard',
-          branchId: newZone.branchId || null,
-          branchName: newZone.branchName || null
-        }
-      });
-    }
-  } catch (err) {
-    handlePrismaError('createWarehouseZone', err);
-  }
+    const db = requireDatabase();
+    const created = await db.warehouseZone.create({
+      data: {
+        id: newId,
+        code,
+        name,
+        description: data.description || null,
+        capacityLimit: capacity,
+        currentOccupancyPercent: 0,
+        managerInCharge: manager,
+        securityLevel: 'Standard',
+        branchId: data.branchId || null,
+        branchName: data.branchName || null,
+      },
+    });
 
-  MemoryDb.zones.push(newZone);
-  return newZone;
+    return {
+      id: created.id,
+      code: created.code,
+      name: created.name,
+      description: created.description || '',
+      capacity: Number(created.capacityLimit) || capacity,
+      currentOccupancy: Number(created.currentOccupancyPercent) || 0,
+      tempType: data.tempType || 'ambient',
+      manager: created.managerInCharge || manager,
+      activeSKUs: 0,
+      warehouseName: data.warehouseName,
+      aislesCount: data.aislesCount || 4,
+      shelvesPerAisle: data.shelvesPerAisle || 4,
+      location: data.location || '',
+      branchId: created.branchId || undefined,
+      branchName: created.branchName || undefined,
+    };
+  } catch (error) {
+    handlePrismaError('createWarehouseZone', error);
+  }
 }
+
+export async function updateWarehouseZone(id: string, updates: Partial<WarehouseZone>): Promise<WarehouseZone | null> {
+  try {
+    const db = requireDatabase();
+    const existing = await db.warehouseZone.findUnique({ where: { id } });
+    if (!existing) return null;
+
+    const updated = await db.warehouseZone.update({
+      where: { id },
+      data: {
+        ...(updates.code !== undefined ? { code: String(updates.code).toUpperCase() } : {}),
+        ...(updates.name !== undefined ? { name: updates.name } : {}),
+        ...(updates.description !== undefined ? { description: updates.description || null } : {}),
+        ...(updates.capacity !== undefined ? { capacityLimit: Number(updates.capacity) || 1000 } : {}),
+        ...(updates.currentOccupancy !== undefined ? { currentOccupancyPercent: Number(updates.currentOccupancy) || 0 } : {}),
+        ...(updates.manager !== undefined ? { managerInCharge: updates.manager } : {}),
+        ...(updates.branchId !== undefined ? { branchId: updates.branchId || null } : {}),
+        ...(updates.branchName !== undefined ? { branchName: updates.branchName || null } : {}),
+      },
+    });
+
+    return {
+      id: updated.id,
+      code: updated.code,
+      name: updated.name,
+      description: updated.description || '',
+      capacity: Number(updated.capacityLimit) || 1000,
+      currentOccupancy: Number(updated.currentOccupancyPercent) || 0,
+      tempType: updates.tempType || 'ambient',
+      manager: updated.managerInCharge || 'Store Manager',
+      activeSKUs: 0,
+      warehouseName: updates.warehouseName,
+      branchId: updated.branchId || undefined,
+      branchName: updated.branchName || undefined,
+    };
+  } catch (error) {
+    handlePrismaError('updateWarehouseZone', error);
+  }
+}
+
+export async function deleteWarehouseZone(id: string): Promise<boolean> {
+  try {
+    const db = requireDatabase();
+    const existing = await db.warehouseZone.findUnique({ where: { id } });
+    if (!existing) return false;
+    await db.warehouseZone.delete({ where: { id } });
+    return true;
+  } catch (error) {
+    handlePrismaError('deleteWarehouseZone', error);
+  }
+}
+

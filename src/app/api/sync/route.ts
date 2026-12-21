@@ -1,35 +1,30 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { MemoryDb } from '@/lib/dbStore';
-import { canUseDatabase } from '@/lib/prisma';
+import { NextResponse } from 'next/server';
+import { verifyDatabaseConnection } from '@/lib/prisma';
 
-export async function POST(req: NextRequest) {
-  try {
-    const { products, inwardNotes, orders, events, salesTags } = await req.json().catch(() => ({}));
+export const dynamic = 'force-dynamic';
 
-    if (canUseDatabase()) {
-      // Database is connected, so database is the absolute source of truth.
-      return NextResponse.json({ success: true, message: 'Database is active, sync skipped', dbConnected: true });
-    }
+export async function POST() {
+  const check = await verifyDatabaseConnection();
 
-    // In-memory fallback: Hydrate server MemoryDb from client localStorage
-    if (Array.isArray(products)) {
-      MemoryDb.products = [...products];
-    }
-    if (Array.isArray(inwardNotes)) {
-      MemoryDb.inwardNotes = [...inwardNotes];
-    }
-    if (Array.isArray(orders)) {
-      MemoryDb.orders = [...orders];
-    }
-    if (Array.isArray(events)) {
-      MemoryDb.events = [...events];
-    }
-    if (Array.isArray(salesTags)) {
-      MemoryDb.salesTags = [...salesTags];
-    }
-
-    return NextResponse.json({ success: true, dbConnected: false });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+  if (!check.connected) {
+    return NextResponse.json(
+      {
+        success: false,
+        dbConnected: false,
+        database: 'unavailable',
+        error: check.error || 'PostgreSQL database is unavailable. Client cache sync rejected.',
+      },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
+
+  return NextResponse.json(
+    {
+      success: true,
+      dbConnected: true,
+      database: check.database,
+      message: 'PostgreSQL is the active source of truth; client cache sync skipped.',
+    },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
+  );
 }

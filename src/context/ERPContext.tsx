@@ -26,27 +26,49 @@ import {
   EventStall,
   CategoryItem
 } from '../types';
-import {
-  INITIAL_BRANCHES,
-  INITIAL_PRODUCTS,
-  INITIAL_INWARD_NOTES,
-  INITIAL_ZONES,
-  INITIAL_ORDERS,
-  INITIAL_EVENTS,
-  INITIAL_ALLOCATIONS,
-  INITIAL_MOVEMENTS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_USER,
-  INITIAL_USERS,
-  INITIAL_BARCODES,
-  INITIAL_BATCHES,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_SALES_TAGS,
-  INITIAL_SUPPLIERS
-} from '../data/initialData';
 import { GLOBAL_ALL_BRANCHES, isSuperAdmin, isBranchAdmin, isEventStaff, getDefaultPermissionsForRole } from '../lib/authUtils';
 import { isProductInZone, allocateFifoCartItems, getActiveBatchPrice, getActiveBatch } from '../lib/warehouseUtils';
 import { generateEan13Barcode } from '../lib/barcodeUtils';
+
+const EMPTY_USER: UserProfile = {
+  id: '',
+  name: '',
+  email: '',
+  role: 'Store Executive',
+  avatar: '',
+  branch: '',
+  branchId: '',
+  accessibleBranchIds: [],
+  shift: '',
+  isActive: false,
+  permissions: [],
+};
+
+const EMPTY_BRANCH: Branch = {
+  id: '',
+  code: '',
+  name: 'No Branch Selected',
+  location: '',
+  city: '',
+  state: '',
+  isActive: false,
+};
+
+const DEFAULT_SALES_TAGS: SalesTag[] = [
+  {
+    id: 'tag-standard-retail',
+    name: 'Standard Retail',
+    discount: 0,
+    badgeColor: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    category: 'Retail',
+  },
+];
+
+function sanitizeUserForClient(u: any): UserProfile {
+  if (!u || typeof u !== 'object') return EMPTY_USER;
+  const { password: _omit, ...rest } = u;
+  return rest as UserProfile;
+}
 
 interface ERPContextType {
   activeModule: ModuleType | 'audit';
@@ -130,10 +152,10 @@ interface ERPContextType {
   setMobileMenuOpen: (open: boolean) => void;
   quickNotification: (title: string, message: string, type?: 'alert' | 'success' | 'warning' | 'info') => void;
   isAuthenticated: boolean;
-  login: (email: string, pass: string, branchId?: string, overrideUser?: UserProfile) => boolean;
+  login: (email: string, pass: string, branchId?: string, overrideUser?: UserProfile) => Promise<boolean>;
   logout: () => void;
   refreshUsers: (userList?: UserProfile[]) => Promise<UserProfile[]>;
-  resetUserPassword: (email: string, newPass: string) => Promise<boolean>;
+  resetUserPassword: (email: string, newPass: string, securityPin?: string) => Promise<boolean>;
   settings: SystemSettings;
   updateSettings: (updates: Partial<SystemSettings>) => Promise<void>;
   auditLogs: AuditLog[];
@@ -199,51 +221,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const [settings, setSettings] = useState<SystemSettings>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_settings');
-      if (stored) {
-        try { return JSON.parse(stored); } catch (e) { }
-      }
-    }
-    return {
-      orgName: 'ISKCON Foundation',
-      appTitle: 'ISKCON Retail ERP',
-      brandingColor: '#D97706',
-      currencySymbol: '₹',
-      taxId: '27AAAAA1111A1Z1',
-      address: 'Hare Krishna Land, Juhu, Mumbai, 400049',
-      phone: '+91 22 2620 6860',
-      email: 'contact@iskconmumbai.com',
-      logoUrl: '',
-    };
+  const [settings, setSettings] = useState<SystemSettings>({
+    orgName: 'ISKCON Retail',
+    appTitle: 'ISKCON Retail ERP',
+    brandingColor: '#D97706',
+    currencySymbol: '₹',
+    taxId: '',
+    address: '',
+    phone: '',
+    email: '',
+    logoUrl: '',
   });
 
   useEffect(() => {
     let active = true;
-    const fetchSettings = async (retries = 3, delay = 1500) => {
+    const fetchSettings = async () => {
       try {
-        const res = await fetch('/api/settings');
-        if (!res.ok) {
-          throw new Error(`HTTP error! status: ${res.status}`);
-        }
+        const res = await fetch('/api/settings', { cache: 'no-store' });
+        if (!res.ok) return;
         const data = await res.json();
         if (active && data.success && data.settings) {
           setSettings(data.settings);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_settings', JSON.stringify(data.settings));
-          }
         }
       } catch (err) {
         if (active) {
-          console.warn(`Error fetching settings (${retries} retries left):`, err);
-          if (retries > 0) {
-            setTimeout(() => {
-              if (active) fetchSettings(retries - 1, delay * 1.5);
-            }, delay);
-          } else {
-            console.error('Final error fetching settings:', err);
-          }
+          console.warn('Error fetching settings from PostgreSQL:', err);
         }
       }
     };
@@ -254,45 +256,36 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const updateSettings = async (updates: Partial<SystemSettings>) => {
+    const previous = settings;
     const newSettings = { ...settings, ...updates };
     setSettings(newSettings);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_settings', JSON.stringify(newSettings));
-    }
     try {
       const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
-      const data = await res.json();
-      if (data.success && data.settings) {
-        setSettings(data.settings);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_settings', JSON.stringify(data.settings));
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSettings(previous);
+        quickNotification('Settings Update Failed', data?.error || 'Could not save settings to PostgreSQL.', 'alert');
+        return;
       }
-    } catch (err) {
+      if (data.settings) {
+        setSettings(data.settings);
+      }
+      quickNotification('Branding Updated', 'Organization configuration has been saved to PostgreSQL.', 'success');
+    } catch (err: any) {
+      setSettings(previous);
       console.error('Error updating settings:', err);
+      quickNotification('Settings Update Failed', err?.message || 'Could not reach PostgreSQL.', 'alert');
     }
-    quickNotification('Branding Updated', 'Organization configuration has been updated and synchronized.', 'success');
   };
 
   const [isDbMode, setIsDbMode] = useState(false);
 
-  // Branch management states
-  const [branches, setBranches] = useState<Branch[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_branches');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return INITIAL_BRANCHES;
-  });
+  // Branch management states (strictly populated from PostgreSQL)
+  const [branches, setBranches] = useState<Branch[]>([]);
 
   const [currentBranch, setCurrentBranchState] = useState<Branch>(() => {
     if (typeof window !== 'undefined') {
@@ -304,7 +297,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
       }
     }
-    return INITIAL_BRANCHES[0];
+    return EMPTY_BRANCH;
   });
 
   const setCurrentBranch = (branch: Branch) => {
@@ -329,97 +322,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [allInwardNotes, setAllInwardNotes] = useState<MaterialInwardNote[]>([]);
-
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_suppliers');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return INITIAL_SUPPLIERS;
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(suppliers));
-    }
-  }, [suppliers]);
-
-  const [batches, setBatches] = useState<InventoryBatch[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_batches');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return INITIAL_BATCHES;
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_batches', JSON.stringify(batches));
-    }
-  }, [batches]);
-
-  const [allZones, setAllZones] = useState<WarehouseZone[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_zones');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {
-          console.error(e);
-        }
-      }
-    }
-    return INITIAL_ZONES;
-  });
-
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [batches, setBatches] = useState<InventoryBatch[]>([]);
+  const [allZones, setAllZones] = useState<WarehouseZone[]>([]);
   const [allOrders, setAllOrders] = useState<POSOrder[]>([]);
-  const [allEvents, setAllEvents] = useState<SalesEvent[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_all_events');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return [];
-  });
+  const [allEvents, setAllEvents] = useState<SalesEvent[]>([]);
   const [allMovements, setAllMovements] = useState<StockMovement[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-
-  const [allocations, setAllocations] = useState<EventAllocation[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_allocations');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return INITIAL_ALLOCATIONS;
-  });
+  const [allocations, setAllocations] = useState<EventAllocation[]>([]);
 
   const [activeStall, setActiveStall] = useState<EventStall | null>(null);
   const [isStallRestricted, setIsStallRestricted] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_allocations', JSON.stringify(allocations));
-    }
-  }, [allocations]);
 
   // Strict & Robust Branch Matcher
   const isItemInActiveBranch = React.useCallback((item: any, branch: Branch): boolean => {
@@ -603,59 +516,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && branches.length > 0) {
-      localStorage.setItem('iskcon_erp_branches', JSON.stringify(branches));
-    }
-  }, [branches]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allZones.length > 0) {
-      localStorage.setItem('iskcon_erp_zones', JSON.stringify(allZones));
-    }
-  }, [allZones]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allProducts.length > 0) {
-      localStorage.setItem('iskcon_erp_all_products', JSON.stringify(allProducts));
-    }
-  }, [allProducts]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allInwardNotes.length > 0) {
-      localStorage.setItem('iskcon_erp_all_inward_notes', JSON.stringify(allInwardNotes));
-    }
-  }, [allInwardNotes]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allOrders.length > 0) {
-      localStorage.setItem('iskcon_erp_all_orders', JSON.stringify(allOrders));
-    }
-  }, [allOrders]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allEvents.length > 0) {
-      localStorage.setItem('iskcon_erp_all_events', JSON.stringify(allEvents));
-    }
-  }, [allEvents]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && allMovements.length > 0) {
-      localStorage.setItem('iskcon_erp_all_movements', JSON.stringify(allMovements));
-    }
-  }, [allMovements]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && !isDbMode && auditLogs.length > 0) {
-      localStorage.setItem('iskcon_erp_audit_logs', JSON.stringify(auditLogs));
-    }
-  }, [auditLogs, isDbMode]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && !isDbMode && batches.length > 0) {
-      localStorage.setItem('iskcon_erp_batches', JSON.stringify(batches));
-    }
-  }, [batches, isDbMode]);
+  // Authoritative domain state lives in PostgreSQL rather than localStorage caches
 
   const [recycleBinItems, setRecycleBinItems] = useState<RecycleBinItem[]>([]);
 
@@ -677,42 +538,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const addCategory = async (data: Partial<CategoryItem>): Promise<CategoryItem> => {
-    try {
-      const res = await fetch('/api/categories', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-      });
-      const json = await res.json();
-      if (json.success && json.category) {
-        setCategories(prev => {
-          if (prev.some(c => c.name.toLowerCase() === json.category.name.toLowerCase())) {
-            return prev;
-          }
-          return [...prev, json.category];
-        });
-        quickNotification('Category Saved', `New category "${json.category.name}" saved permanently to master catalog.`, 'success');
-        return json.category;
-      }
-    } catch (err) {
-      console.error('Error adding category:', err);
+    const res = await fetch('/api/categories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success || !json.category) {
+      const errMsg = json?.error || 'Could not save category to PostgreSQL database.';
+      quickNotification('Category Save Failed', errMsg, 'alert');
+      throw new Error(errMsg);
     }
-    const fallbackCat: CategoryItem = {
-      id: `cat-${Date.now()}`,
-      name: data.name || 'New Category',
-      description: data.description,
-      branchId: data.branchId,
-      branchName: data.branchName,
-      createdAt: new Date().toISOString()
-    };
-    setCategories(prev => [...prev, fallbackCat]);
-    quickNotification('Category Saved', `Category "${fallbackCat.name}" added to catalog.`, 'success');
-    return fallbackCat;
+
+    setCategories(prev => {
+      if (prev.some(c => c.name.toLowerCase() === json.category.name.toLowerCase())) {
+        return prev;
+      }
+      return [...prev, json.category];
+    });
+    quickNotification('Category Saved', `New category "${json.category.name}" saved permanently to master catalog.`, 'success');
+    return json.category;
   };
 
   const fetchRecycleBin = async () => {
     try {
-      const res = await fetch('/api/recycle-bin').then(r => r.json());
+      const res = await fetch('/api/recycle-bin', { cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.items)) {
         setRecycleBinItems(res.items);
       }
@@ -723,8 +573,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Intelligent Branch Resolver with phonetic & fuzzy matching for typo tolerance (e.g. 'banglore', 'manglore', 'blr', 'mgl')
   const resolveBranchForUser = (u: Partial<UserProfile> | undefined, branchList: Branch[]): Branch => {
-    const list = branchList && branchList.length > 0 ? branchList : INITIAL_BRANCHES;
-    if (!u) return list[0];
+    const list = branchList && branchList.length > 0 ? branchList : [];
+    if (!u) return list[0] || EMPTY_BRANCH;
 
     // 0. Super Admin global consolidated view
     if (isSuperAdmin(u as UserProfile) && (u.branchId === 'all-branches' || u.branch?.toLowerCase().includes('all') || u.branch?.toLowerCase().includes('global'))) {
@@ -784,7 +634,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    return list[0];
+    return list[0] || EMPTY_BRANCH;
   };
 
   // Branch CRUD & Access Helpers
@@ -927,24 +777,22 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   useEffect(() => {
-    // Fast initial load of users and branches for immediate login readiness
+    // Load initial users, branches, and suppliers directly from PostgreSQL
     fetch('/api/users', { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
         if (data.success && Array.isArray(data.users)) {
           hasSyncedUsersFromServerRef.current = true;
-          setUsers(data.users);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_users', JSON.stringify(data.users));
-          }
+          const sanitizedUsers = data.users.map(sanitizeUserForClient);
+          setUsers(sanitizedUsers);
           setUser(currentUser => {
             if (!currentUser || !currentUser.email) return currentUser;
-            const fresh = data.users.find((u: UserProfile) => u.id === currentUser.id || u.email.toLowerCase().trim() === currentUser.email.toLowerCase().trim());
+            const fresh = sanitizedUsers.find((u: UserProfile) => u.id === currentUser.id || u.email.toLowerCase().trim() === currentUser.email.toLowerCase().trim());
             if (fresh) {
               const perms = Array.isArray(fresh.permissions) && fresh.permissions.length > 0
                 ? fresh.permissions
                 : getDefaultPermissionsForRole(fresh.role);
-              const merged = { ...currentUser, ...fresh, permissions: perms };
+              const merged = sanitizeUserForClient({ ...currentUser, ...fresh, permissions: perms });
               if (typeof window !== 'undefined') {
                 localStorage.setItem('iskcon_erp_user', JSON.stringify(merged));
               }
@@ -959,11 +807,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetch('/api/branches', { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
-        if (data.success && Array.isArray(data.branches) && data.branches.length > 0) {
+        if (data.success && Array.isArray(data.branches)) {
           setBranches(data.branches);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_branches', JSON.stringify(data.branches));
-          }
         }
       })
       .catch(() => {});
@@ -971,11 +816,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetch('/api/suppliers', { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
-        if (data.success && Array.isArray(data.suppliers) && data.suppliers.length > 0) {
+        if (data.success && Array.isArray(data.suppliers)) {
           setSuppliers(data.suppliers);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(data.suppliers));
-          }
         }
       })
       .catch(() => {});
@@ -991,75 +833,62 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
         const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
 
-        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes] = await Promise.all([
-          fetch(`/api/audit${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/products${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/inward${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/orders${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/events${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
+        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes, zonesRes] = await Promise.all([
+          fetch(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch('/api/users', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/recycle-bin').then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/recycle-bin', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch('/api/branches', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/barcodes${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/batches${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/events/allocations').then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
+          fetch(`/api/barcodes${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/events/allocations', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
         ]);
 
         if (fetchId !== activeFetchIdRef.current) {
           return;
         }
 
-        if (suppliersRes.success && Array.isArray(suppliersRes.suppliers) && suppliersRes.suppliers.length > 0) {
+        if (suppliersRes.success && Array.isArray(suppliersRes.suppliers)) {
           setSuppliers(suppliersRes.suppliers);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(suppliersRes.suppliers));
-          }
         }
 
         if (usersRes.success && Array.isArray(usersRes.users)) {
           hasSyncedUsersFromServerRef.current = true;
-          setUsers(usersRes.users);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_users', JSON.stringify(usersRes.users));
-          }
+          setUsers(usersRes.users.map(sanitizeUserForClient));
         }
 
-        if (branchesRes.success && Array.isArray(branchesRes.branches) && branchesRes.branches.length > 0) {
+        if (branchesRes.success && Array.isArray(branchesRes.branches)) {
           setBranches(branchesRes.branches);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_branches', JSON.stringify(branchesRes.branches));
-          }
+        }
+
+        if (zonesRes.success && Array.isArray(zonesRes.zones)) {
+          setAllZones(zonesRes.zones);
         }
 
         if (auditRes.success) {
-          if (auditRes.logs && auditRes.logs.length > 0) {
+          if (Array.isArray(auditRes.logs)) {
             setAuditLogs(auditRes.logs);
           }
-          if (auditRes.movements && auditRes.movements.length > 0) {
-            setMovements(auditRes.movements);
+          if (Array.isArray(auditRes.movements)) {
+            setAllMovements(auditRes.movements);
           }
         }
 
         if (productsRes.success && Array.isArray(productsRes.products)) {
           setAllProducts(productsRes.products);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_all_products', JSON.stringify(productsRes.products));
-          }
         }
 
         if (inwardRes.success && Array.isArray(inwardRes.inwardNotes)) {
           setAllInwardNotes(inwardRes.inwardNotes);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_all_inward_notes', JSON.stringify(inwardRes.inwardNotes));
-          }
         }
 
         if (ordersRes.success && Array.isArray(ordersRes.orders)) {
           setAllOrders(ordersRes.orders);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_all_orders', JSON.stringify(ordersRes.orders));
-          }
         }
 
         if (eventsRes.success && Array.isArray(eventsRes.events)) {
@@ -1071,39 +900,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             allocatedSKUs: Number(e?.allocatedSKUs || 0),
             stalls: e?.stalls || []
           }));
-          setAllEvents(prev => {
-            const dbMap = new Map<string, SalesEvent>();
-            dbEvents.forEach((ev: SalesEvent) => dbMap.set(ev.id, ev));
-
-            const merged = [...dbEvents];
-            for (const localEv of prev) {
-              if (!dbMap.has(localEv.id)) {
-                merged.push(localEv);
-                // Background sync unpersisted event to DB
-                fetch('/api/events', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(localEv)
-                }).catch(() => {});
-              } else {
-                // If local event has stalls and DB event stalls are missing, sync stalls to DB
-                const dbEv = dbMap.get(localEv.id)!;
-                if ((!dbEv.stalls || dbEv.stalls.length === 0) && localEv.stalls && localEv.stalls.length > 0) {
-                  dbEv.stalls = localEv.stalls;
-                  fetch('/api/events', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: dbEv.id, updates: { stalls: localEv.stalls } })
-                  }).catch(() => {});
-                }
-              }
-            }
-
-            if (typeof window !== 'undefined') {
-              localStorage.setItem('iskcon_erp_all_events', JSON.stringify(merged));
-            }
-            return merged;
-          });
+          setAllEvents(dbEvents);
         }
 
         if (recycleRes.success && Array.isArray(recycleRes.items)) {
@@ -1112,45 +909,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (barcodesRes.success && Array.isArray(barcodesRes.barcodes)) {
           setBarcodes(barcodesRes.barcodes);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_barcodes', JSON.stringify(barcodesRes.barcodes));
-          }
         }
 
         if (allocsRes.success && Array.isArray(allocsRes.allocations)) {
-          setAllocations(prev => {
-            const dbMap = new Map<string, EventAllocation>();
-            allocsRes.allocations.forEach((a: EventAllocation) => dbMap.set(a.id, a));
-
-            // Any local allocation not yet in DB should be preserved and synced
-            const unsynced = prev.filter(p => !dbMap.has(p.id));
-            unsynced.forEach(a => {
-              fetch('/api/events/allocations', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(a)
-              }).catch(() => {});
-            });
-
-            const merged = [...allocsRes.allocations, ...unsynced];
-            if (typeof window !== 'undefined') {
-              localStorage.setItem('iskcon_erp_allocations', JSON.stringify(merged));
-            }
-            return merged;
-          });
+          setAllocations(allocsRes.allocations);
         }
 
-        if (batchesRes.success && Array.isArray(batchesRes.batches) && batchesRes.batches.length > 0) {
+        if (batchesRes.success && Array.isArray(batchesRes.batches)) {
           setBatches(batchesRes.batches);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_batches', JSON.stringify(batchesRes.batches));
-          }
         }
 
-        const dbConnected = productsRes.dbConnected || inwardRes.dbConnected || ordersRes.dbConnected || eventsRes.dbConnected;
-        setIsDbMode(!!dbConnected);
+        const dbConnected = Boolean(
+          productsRes.dbConnected ||
+          inwardRes.dbConnected ||
+          ordersRes.dbConnected ||
+          eventsRes.dbConnected ||
+          branchesRes.dbConnected ||
+          usersRes.dbConnected
+        );
+        setIsDbMode(dbConnected);
       } catch (err) {
         console.error('Failed to fetch data records:', err);
+        setIsDbMode(false);
       } finally {
         if (fetchId === activeFetchIdRef.current) {
           setIsInitialLoading(false);
@@ -1257,25 +1037,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
-  const [barcodes, setBarcodes] = useState<BarcodeRecord[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_barcodes');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (e) {}
-      }
-    }
-    return INITIAL_BARCODES;
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_barcodes', JSON.stringify(barcodes));
-    }
-  }, [barcodes]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
   const [salesTags, setSalesTags] = useState<SalesTag[]>(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('iskcon_erp_sales_tags');
@@ -1286,11 +1049,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return parsed;
           }
         } catch (e) {
-          console.error("Error loading sales tags from storage:", e);
+          console.error('Error loading sales tags from storage:', e);
         }
       }
     }
-    return INITIAL_SALES_TAGS;
+    return DEFAULT_SALES_TAGS;
   });
   const [user, setUser] = useState<UserProfile>(() => {
     if (typeof window !== 'undefined') {
@@ -1303,45 +1066,24 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const perms = Array.isArray(parsed.permissions) && parsed.permissions.length > 0
               ? [...parsed.permissions]
               : (getDefaultPermissionsForRole(parsed.role) as ModuleType[]);
-            
-            const updatedUser = {
+
+            const updatedUser = sanitizeUserForClient({
               ...parsed,
               permissions: isEventUser ? perms.filter(p => p === 'events' || p === 'pos') : perms
-            };
+            });
             localStorage.setItem('iskcon_erp_user', JSON.stringify(updatedUser));
             return updatedUser;
           }
         } catch (e) {}
       }
     }
-    return INITIAL_USER;
+    return EMPTY_USER;
   });
-  const [users, setUsers] = useState<UserProfile[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_users');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
-          }
-        } catch (e) {
-          console.error("Error loading users from storage:", e);
-        }
-      }
-    }
-    return INITIAL_USERS;
-  });
+  const [users, setUsers] = useState<UserProfile[]>([]);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
 
   const userRef = React.useRef(user);
   userRef.current = user;
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_users', JSON.stringify(users));
-    }
-  }, [users]);
 
   // Keep active logged-in session RBAC, branch assignments, and active status synchronized with live server user list
   useEffect(() => {
@@ -1379,7 +1121,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       JSON.stringify(currentUser.accessibleBranchIds || []) !== JSON.stringify(fresh.accessibleBranchIds || []);
 
     if (hasChanged) {
-      const merged: UserProfile = { ...currentUser, ...fresh, permissions: perms };
+      const merged = sanitizeUserForClient({ ...currentUser, ...fresh, permissions: perms });
       setUser(merged);
       if (typeof window !== 'undefined') {
         localStorage.setItem('iskcon_erp_user', JSON.stringify(merged));
@@ -1405,7 +1147,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const perms = Array.isArray(parsedUser.permissions) && parsedUser.permissions.length > 0
               ? parsedUser.permissions
               : getDefaultPermissionsForRole(parsedUser.role);
-            const updatedUser = { ...parsedUser, permissions: perms };
+            const updatedUser = sanitizeUserForClient({ ...parsedUser, permissions: perms });
             setUser(updatedUser);
             localStorage.setItem('iskcon_erp_user', JSON.stringify(updatedUser));
             
@@ -1643,12 +1385,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newProd)
       });
-      const data = await res.json();
-      if (data.success && data.product) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setAllProducts(prev => prev.filter(p => p.id !== newProd.id));
+        setBatches(prev => prev.filter(b => b.id !== newBatch.id));
+        setBarcodes(prev => prev.filter(b => b.id !== newBarcodeRecord.id));
+        quickNotification('Database Error', data?.error || 'Could not save product to PostgreSQL.', 'alert');
+        return;
+      }
+      if (data.product) {
         setAllProducts(prev => prev.map(p => (p.sku || '').trim().toUpperCase() === normSku ? { ...p, ...data.product } : p));
       }
-    } catch (e) {
-      console.warn('Could not save product to database:', e);
+    } catch (e: any) {
+      setAllProducts(prev => prev.filter(p => p.id !== newProd.id));
+      setBatches(prev => prev.filter(b => b.id !== newBatch.id));
+      setBarcodes(prev => prev.filter(b => b.id !== newBarcodeRecord.id));
+      quickNotification('Database Error', e?.message || 'Could not save product to PostgreSQL.', 'alert');
+      return;
     }
 
     logActivity(
@@ -1670,7 +1423,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id, updates })
-          }).catch(e => console.warn('Could not update product on server:', e));
+          })
+            .then(async r => {
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok || !d?.success) {
+                quickNotification('Product Update Failed', d?.error || 'Could not update product in PostgreSQL.', 'alert');
+              }
+            })
+            .catch(e => quickNotification('Product Update Failed', e?.message || 'Database error while updating product.', 'alert'));
 
           logActivity(
             'Updated Product Catalog',
@@ -1687,26 +1447,33 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteProduct = async (id: string) => {
     const target = allProducts.find(p => p.id === id);
+    if (!target) return;
     setAllProducts(prev => prev.filter(p => p.id !== id));
-    if (target) {
-      try {
-        await fetch(`/api/products?id=${id}&deletedBy=${encodeURIComponent(user.name || 'Store Staff')}`, {
-          method: 'DELETE'
-        });
-      } catch (e) {
-        console.warn('Could not soft-delete product on server:', e);
+    try {
+      const res = await fetch(`/api/products?id=${id}&deletedBy=${encodeURIComponent(user.name || 'Store Staff')}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setAllProducts(prev => [target, ...prev]);
+        quickNotification('Delete Failed', data?.error || 'Could not delete product from PostgreSQL.', 'alert');
+        return;
       }
-
-      await fetchRecycleBin();
-
-      logActivity(
-        'Moved Product to Recycle Bin',
-        'products',
-        target.sku,
-        `Moved product "${target.name}" (SKU: ${target.sku}) to Recycle Bin. Soft-deleted by ${user.name}.`
-      );
-      quickNotification('Product Moved to Recycle Bin', `SKU ${target.sku} moved to Recycle Bin. You can restore it anytime.`, 'warning');
+    } catch (e: any) {
+      setAllProducts(prev => [target, ...prev]);
+      quickNotification('Delete Failed', e?.message || 'Database error while deleting product.', 'alert');
+      return;
     }
+
+    await fetchRecycleBin();
+
+    logActivity(
+      'Moved Product to Recycle Bin',
+      'products',
+      target.sku,
+      `Moved product "${target.name}" (SKU: ${target.sku}) to Recycle Bin. Soft-deleted by ${user.name}.`
+    );
+    quickNotification('Product Moved to Recycle Bin', `SKU ${target.sku} moved to Recycle Bin. You can restore it anytime.`, 'warning');
   };
 
   const addInwardNote = async (noteData: Omit<MaterialInwardNote, 'id'>) => {
@@ -1735,8 +1502,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: isDraft ? 'draft' : (noteData.status || 'completed'),
       items: consolidatedItems,
       id: `min-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      branchId: noteData.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: noteData.branchName || currentBranch?.name || 'Mayapur HQ Central',
+      branchId: noteData.branchId || currentBranch?.id || '',
+      branchName: noteData.branchName || currentBranch?.name || '',
       createdBy: user.name,
       createdDateTime: new Date().toISOString(),
       lastUpdatedBy: user.name
@@ -1749,17 +1516,22 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newNote)
       });
-      if (!response.ok) {
-        throw new Error('Failed to save GRN to server');
+      const resJson = await response.json().catch(() => ({}));
+      if (!response.ok || !resJson?.success) {
+        setInwardNotes(prev => prev.filter(n => n.id !== newNote.id));
+        quickNotification('Database Error', resJson?.error || 'Failed to save GRN to PostgreSQL.', 'alert');
+        return;
       }
       if (isDraft) {
         quickNotification('GRN Saved as Draft', `Draft ${newNote.grnNumber} saved. Inventory stock remains unchanged until finalized.`, 'info');
       } else {
-        quickNotification('GRN Saved', 'Document successfully saved to server.', 'success');
+        quickNotification('GRN Saved', 'Document successfully saved to PostgreSQL.', 'success');
       }
-    } catch (e) {
+    } catch (e: any) {
+      setInwardNotes(prev => prev.filter(n => n.id !== newNote.id));
       console.error('Could not post inward note:', e);
-      quickNotification('Sync Warning', 'Saved locally, failed to sync with server.', 'alert');
+      quickNotification('Database Unavailable', e?.message || 'Failed to save GRN to PostgreSQL.', 'alert');
+      return;
     }
 
     if (isDraft) {
@@ -1963,13 +1735,26 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
 
     try {
-      await fetch('/api/inward', {
+      const res = await fetch('/api/inward', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...updates, lastUpdatedBy: user.name })
       });
-    } catch (e) {
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        if (targetNote) {
+          setInwardNotes(prev => prev.map(n => (n.id === id ? targetNote! : n)));
+        }
+        quickNotification('Database Error', resData?.error || 'Could not update GRN in PostgreSQL.', 'alert');
+        return;
+      }
+    } catch (e: any) {
+      if (targetNote) {
+        setInwardNotes(prev => prev.map(n => (n.id === id ? targetNote! : n)));
+      }
       console.error('Could not update inward note:', e);
+      quickNotification('Database Error', e?.message || 'Could not update GRN in PostgreSQL.', 'alert');
+      return;
     }
 
     // If finalizing a draft to 'completed', apply stock, batches, and movements
@@ -2062,17 +1847,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fetch('/api/batches').then(r => r.json()),
           fetch('/api/products').then(r => r.json())
         ]);
-        if (bRes.success && Array.isArray(bRes.batches) && bRes.batches.length > 0) {
+        if (bRes.success && Array.isArray(bRes.batches)) {
           setBatches(bRes.batches);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_batches', JSON.stringify(bRes.batches));
-          }
         }
-        if (pRes.success && Array.isArray(pRes.products) && pRes.products.length > 0) {
+        if (pRes.success && Array.isArray(pRes.products)) {
           setAllProducts(pRes.products);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_all_products', JSON.stringify(pRes.products));
-          }
         }
       } catch (e) {}
 
@@ -2083,14 +1862,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteInwardNote = async (id: string) => {
+    const existingNote = inwardNotes.find(n => n.id === id);
     setInwardNotes(prev => prev.filter(n => n.id !== id));
     try {
-      await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user.name)}`, {
+      const res = await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user.name)}`, {
         method: 'DELETE'
       });
-      quickNotification('Draft Discarded', 'GRN draft has been removed.', 'info');
-    } catch (e) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        if (existingNote) setInwardNotes(prev => [existingNote, ...prev]);
+        quickNotification('Delete Failed', data?.error || 'Could not remove GRN from PostgreSQL.', 'alert');
+        return;
+      }
+      quickNotification('Draft Discarded', 'GRN has been moved to Recycle Bin.', 'info');
+    } catch (e: any) {
+      if (existingNote) setInwardNotes(prev => [existingNote, ...prev]);
       console.error('Could not delete inward note:', e);
+      quickNotification('Delete Failed', e?.message || 'Could not remove GRN from PostgreSQL.', 'alert');
     }
   };
 
@@ -2099,9 +1887,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.suppliers)) {
         setSuppliers(res.suppliers);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(res.suppliers));
-        }
         return res.suppliers;
       }
     } catch (e) {
@@ -2118,9 +1903,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.products)) {
         setAllProducts(res.products);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_all_products', JSON.stringify(res.products));
-        }
         return res.products;
       }
     } catch (e) {
@@ -2137,9 +1919,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const res = await fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.batches)) {
         setBatches(res.batches);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_batches', JSON.stringify(res.batches));
-        }
         return res.batches;
       }
     } catch (e) {
@@ -2154,8 +1933,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: supplierData.id || `sup-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       code: supplierData.code || `SUP-${1000 + suppliers.length + 1}`,
       createdAt: new Date().toISOString(),
-      branchId: supplierData.branchId || currentBranch?.id || 'branch-bangalore',
-      branchName: supplierData.branchName || currentBranch?.name || 'Bangalore ISKCON Sri Radha Krishna Temple',
+      branchId: supplierData.branchId || currentBranch?.id || '',
+      branchName: supplierData.branchName || currentBranch?.name || '',
       rating: supplierData.rating || 5,
       status: supplierData.status || 'active',
       paymentTerms: supplierData.paymentTerms || 'Net 30'
@@ -2168,61 +1947,87 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newSupplier)
     })
-      .then(r => r.json())
-      .then(data => {
-        if (data?.success && data?.supplier) {
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.success) {
+          setSuppliers(prev => prev.filter(s => s.id !== newSupplier.id));
+          quickNotification('Supplier Save Failed', data?.error || 'Could not persist supplier to PostgreSQL.', 'alert');
+          return;
+        }
+        if (data.supplier) {
           setSuppliers(prev => prev.map(s => (s.id === newSupplier.id ? data.supplier : s)));
         }
+        logActivity(
+          'Registered New Supplier',
+          'suppliers',
+          newSupplier.code,
+          `Registered vendor "${newSupplier.name}" (${newSupplier.category}) with ${newSupplier.paymentTerms} terms.`
+        );
+        quickNotification(
+          'Supplier Registered',
+          `"${newSupplier.name}" (${newSupplier.code}) registered in PostgreSQL.`,
+          'success'
+        );
       })
-      .catch(e => console.warn('Could not persist supplier to server:', e));
+      .catch(e => {
+        setSuppliers(prev => prev.filter(s => s.id !== newSupplier.id));
+        quickNotification('Supplier Save Failed', e?.message || 'Database error while saving supplier.', 'alert');
+      });
 
-    logActivity(
-      'Registered New Supplier',
-      'suppliers',
-      newSupplier.code,
-      `Registered vendor "${newSupplier.name}" (${newSupplier.category}) with ${newSupplier.paymentTerms} terms.`
-    );
-    quickNotification(
-      'Supplier Registered',
-      `"${newSupplier.name}" (${newSupplier.code}) registered successfully.`,
-      'success'
-    );
     return newSupplier;
   };
 
   const updateSupplier = (id: string, updates: Partial<Supplier>) => {
+    const previous = suppliers.find(s => s.id === id);
     setSuppliers(prev =>
-      prev.map(s => {
-        if (s.id === id) {
-          return { ...s, ...updates };
-        }
-        return s;
-      })
+      prev.map(s => (s.id === id ? { ...s, ...updates } : s))
     );
 
     fetch('/api/suppliers', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, updates })
-    }).catch(e => console.warn('Could not update supplier on server:', e));
-
-    logActivity('Updated Supplier Details', 'suppliers', id, `Updated information for supplier ID ${id}.`);
-    quickNotification('Supplier Updated', 'Vendor records updated successfully.', 'success');
+    })
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.success) {
+          if (previous) setSuppliers(prev => prev.map(s => (s.id === id ? previous : s)));
+          quickNotification('Supplier Update Failed', data?.error || 'Could not update supplier in PostgreSQL.', 'alert');
+          return;
+        }
+        logActivity('Updated Supplier Details', 'suppliers', id, `Updated information for supplier ID ${id}.`);
+        quickNotification('Supplier Updated', 'Vendor records updated in PostgreSQL.', 'success');
+      })
+      .catch(e => {
+        if (previous) setSuppliers(prev => prev.map(s => (s.id === id ? previous : s)));
+        quickNotification('Supplier Update Failed', e?.message || 'Database error while updating supplier.', 'alert');
+      });
   };
 
   const deleteSupplier = (id: string) => {
     const target = suppliers.find(s => s.id === id);
-    if (target) {
-      setSuppliers(prev => prev.filter(s => s.id !== id));
-      fetch(`/api/suppliers?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      }).catch(e => console.warn('Could not delete supplier on server:', e));
-      logActivity('Deleted Supplier', 'suppliers', target.code, `Removed vendor "${target.name}".`);
-      quickNotification('Supplier Removed', `Vendor "${target.name}" removed from registry.`, 'info');
-    }
+    if (!target) return;
+    setSuppliers(prev => prev.filter(s => s.id !== id));
+    fetch(`/api/suppliers?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    })
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.success) {
+          setSuppliers(prev => [target, ...prev]);
+          quickNotification('Supplier Delete Failed', data?.error || 'Could not delete supplier from PostgreSQL.', 'alert');
+          return;
+        }
+        logActivity('Deleted Supplier', 'suppliers', target.code, `Removed vendor "${target.name}".`);
+        quickNotification('Supplier Removed', `Vendor "${target.name}" removed from registry.`, 'info');
+      })
+      .catch(e => {
+        setSuppliers(prev => [target, ...prev]);
+        quickNotification('Supplier Delete Failed', e?.message || 'Database error while deleting supplier.', 'alert');
+      });
   };
 
-  const addOrder = (orderData: Omit<POSOrder, 'id'>) => {
+  const addOrder = async (orderData: Omit<POSOrder, 'id'>) => {
     const effectiveStallId = orderData.stallId || activeStall?.id;
     const effectiveStallName = orderData.stallName || activeStall?.stallName;
     const effectiveEventId = orderData.eventId || activeStall?.eventId;
@@ -2234,16 +2039,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stallId: effectiveStallId,
       stallName: effectiveStallName,
       eventId: effectiveEventId,
-      branchId: orderData.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: orderData.branchName || currentBranch?.name || 'Mayapur HQ Central'
+      branchId: orderData.branchId || currentBranch?.id || '',
+      branchName: orderData.branchName || currentBranch?.name || ''
     };
     setOrders(prev => [newOrder, ...prev]);
 
-    fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newOrder)
-    }).catch(e => console.warn('Could not post POS order:', e));
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newOrder)
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        setOrders(prev => prev.filter(o => o.id !== newOrder.id));
+        quickNotification('Order Save Failed', resData?.error || 'Could not record POS order in PostgreSQL.', 'alert');
+        return;
+      }
+      if (resData.order) {
+        setOrders(prev => prev.map(o => (o.id === newOrder.id ? resData.order : o)));
+      }
+    } catch (e: any) {
+      setOrders(prev => prev.filter(o => o.id !== newOrder.id));
+      quickNotification('Database Unavailable', e?.message || 'Could not record POS order in PostgreSQL.', 'alert');
+      return;
+    }
 
     // Deduct sold quantities directly from stall's allocation ledger upon bill completion
     if (effectiveStallId) {
@@ -2327,9 +2147,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_batches', JSON.stringify(updatedBatches));
-      }
       return updatedBatches;
     });
 
@@ -2392,8 +2209,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newEvent: SalesEvent = {
       ...eventData,
       id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      branchId: eventData.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: eventData.branchName || currentBranch?.name || 'Mayapur HQ Central',
+      branchId: eventData.branchId || currentBranch?.id || '',
+      branchName: eventData.branchName || currentBranch?.name || '',
       currentRevenue: 0,
       booksSoldQty: 0,
       booksSoldRevenue: 0,
@@ -2408,53 +2225,75 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newEvent)
       });
-      const data = await res.json();
-      if (data.success && data.event) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setEvents(prev => prev.filter(e => e.id !== newEvent.id));
+        quickNotification('Event Save Failed', data?.error || 'Could not create sales event in PostgreSQL.', 'alert');
+        return;
+      }
+      if (data.event) {
         setEvents(prev => prev.map(e => e.id === newEvent.id ? { ...e, ...data.event } : e));
       }
-    } catch (e) {
+      quickNotification('Sales Event Created', `Event "${newEvent.name}" saved to PostgreSQL.`, 'success');
+    } catch (e: any) {
+      setEvents(prev => prev.filter(e => e.id !== newEvent.id));
       console.warn('Could not post sales event:', e);
+      quickNotification('Event Save Failed', e?.message || 'Could not create sales event in PostgreSQL.', 'alert');
     }
-
-    quickNotification('Sales Event Created', `Event "${newEvent.name}" is now registered for ${newEvent.branchName}.`, 'success');
   };
 
   const updateEvent = async (id: string, updates: Partial<SalesEvent>) => {
+    const existing = allEvents.find(e => e.id === id);
     setEvents(prev => prev.map(evt => evt.id === id ? { ...evt, ...updates } : evt));
     try {
-      await fetch('/api/events', {
+      const res = await fetch('/api/events', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, updates })
       });
-    } catch (e) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        if (existing) setEvents(prev => prev.map(evt => (evt.id === id ? existing : evt)));
+        quickNotification('Event Update Failed', data?.error || 'Could not update sales event in PostgreSQL.', 'alert');
+      }
+    } catch (e: any) {
+      if (existing) setEvents(prev => prev.map(evt => (evt.id === id ? existing : evt)));
       console.warn('Could not update sales event on server:', e);
+      quickNotification('Event Update Failed', e?.message || 'Could not update sales event in PostgreSQL.', 'alert');
     }
   };
 
   const deleteEvent = async (id: string) => {
     const target = allEvents.find(e => String(e.id) === String(id)) || events.find(e => String(e.id) === String(id));
+    if (!target) return;
     setAllEvents(prev => prev.filter(evt => String(evt.id) !== String(id)));
     setEvents(prev => prev.filter(evt => String(evt.id) !== String(id)));
-    if (target) {
-      try {
-        await fetch(`/api/events?id=${id}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
-          method: 'DELETE'
-        });
-      } catch (e) {
-        console.warn('Could not soft-delete event on server:', e);
+    try {
+      const res = await fetch(`/api/events?id=${id}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setAllEvents(prev => [target, ...prev]);
+        quickNotification('Delete Failed', data?.error || 'Could not delete sales event from PostgreSQL.', 'alert');
+        return;
       }
-
-      await fetchRecycleBin();
-
-      logActivity(
-        'Moved Event to Recycle Bin',
-        'events',
-        id,
-        `Moved sales event "${target.name}" to Recycle Bin. Soft-deleted by ${user?.name || 'Store Staff'}.`
-      );
-      quickNotification('Event Moved to Recycle Bin', `Event "${target.name}" moved to Recycle Bin.`, 'warning');
+    } catch (e: any) {
+      setAllEvents(prev => [target, ...prev]);
+      console.warn('Could not soft-delete event on server:', e);
+      quickNotification('Delete Failed', e?.message || 'Could not delete sales event from PostgreSQL.', 'alert');
+      return;
     }
+
+    await fetchRecycleBin();
+
+    logActivity(
+      'Moved Event to Recycle Bin',
+      'events',
+      id,
+      `Moved sales event "${target.name}" to Recycle Bin. Soft-deleted by ${user?.name || 'Store Staff'}.`
+    );
+    quickNotification('Event Moved to Recycle Bin', `Event "${target.name}" moved to Recycle Bin.`, 'warning');
   };
 
   const addToCart = (product: Product, quantity = 1, requestedBatchId?: string) => {
@@ -2638,11 +2477,32 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newRec: BarcodeRecord = {
       ...recordData,
       id: `bar-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      branchId: recordData.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: recordData.branchName || currentBranch?.name || 'Mayapur HQ Central'
+      branchId: recordData.branchId || currentBranch?.id || '',
+      branchName: recordData.branchName || currentBranch?.name || ''
     };
     setBarcodes(prev => [newRec, ...prev]);
-    quickNotification('Barcode Batch Generated', `Created ${newRec.printCount} labels for SKU ${newRec.sku} at ${newRec.branchName}.`, 'success');
+
+    fetch('/api/barcodes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newRec)
+    })
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setBarcodes(prev => prev.filter(b => b.id !== newRec.id));
+          quickNotification('Barcode Save Failed', data?.error || 'Could not persist barcode record to PostgreSQL.', 'alert');
+          return;
+        }
+        if (data.barcode) {
+          setBarcodes(prev => prev.map(b => (b.id === newRec.id ? data.barcode : b)));
+        }
+        quickNotification('Barcode Batch Generated', `Created ${newRec.printCount} labels for SKU ${newRec.sku}.`, 'success');
+      })
+      .catch(e => {
+        setBarcodes(prev => prev.filter(b => b.id !== newRec.id));
+        quickNotification('Barcode Save Failed', e?.message || 'Database error while saving barcode.', 'alert');
+      });
   };
 
   const addSalesTag = (tagData: Omit<SalesTag, 'id'>) => {
@@ -2698,39 +2558,60 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const zoneToAdd: WarehouseZone = {
       ...newZone,
       id: zoneId,
-      branchId: newZone.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: newZone.branchName || currentBranch?.name || 'Mayapur HQ Central',
+      branchId: newZone.branchId || currentBranch?.id || '',
+      branchName: newZone.branchName || currentBranch?.name || '',
       currentOccupancy: 0,
       activeSKUs: 0,
-      warehouseName: newZone.warehouseName || `${currentBranch?.name || 'Mayapur HQ'} Storage`,
+      warehouseName: newZone.warehouseName || `${currentBranch?.name || 'Central'} Storage`,
       tempType: newZone.tempType || 'ambient',
       description: newZone.description || '',
       capacity: Number(newZone.capacity) || 1000,
       manager: newZone.manager || user?.name || 'Store Manager'
     };
-    setZones(prev => {
-      const updated = [...prev, zoneToAdd];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_zones', JSON.stringify(updated));
-      }
-      return updated;
-    });
+    setZones(prev => [...prev, zoneToAdd]);
 
-    logActivity('Create Zone', 'Warehouse / Zones', zoneToAdd.id, `Created warehouse storage zone "${zoneToAdd.name}" (${zoneToAdd.code}) under ${zoneToAdd.warehouseName}`);
-    quickNotification('Zone Created', `Added warehouse storage zone "${zoneToAdd.name}" at ${zoneToAdd.branchName}.`, 'success');
+    fetch('/api/zones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(zoneToAdd)
+    })
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setZones(prev => prev.filter(z => z.id !== zoneToAdd.id));
+          quickNotification('Zone Save Failed', data?.error || 'Could not create warehouse zone in PostgreSQL.', 'alert');
+          return;
+        }
+        if (data.zone) {
+          setZones(prev => prev.map(z => (z.id === zoneToAdd.id ? data.zone : z)));
+        }
+        logActivity('Create Zone', 'Warehouse / Zones', zoneToAdd.id, `Created warehouse storage zone "${zoneToAdd.name}" (${zoneToAdd.code})`);
+        quickNotification('Zone Created', `Added warehouse storage zone "${zoneToAdd.name}".`, 'success');
+      })
+      .catch(e => {
+        setZones(prev => prev.filter(z => z.id !== zoneToAdd.id));
+        quickNotification('Zone Save Failed', e?.message || 'Database error while creating zone.', 'alert');
+      });
   };
 
   const updateZone = (id: string, updates: Partial<WarehouseZone>) => {
-    setZones(prev => {
-      const updated = prev.map(z => z.id === id ? { ...z, ...updates } : z);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_zones', JSON.stringify(updated));
-      }
-      return updated;
-    });
+    setZones(prev => prev.map(z => z.id === id ? { ...z, ...updates } : z));
 
-    logActivity('Update Zone', 'Warehouse / Zones', id, `Updated warehouse storage zone configuration for "${updates.name || id}"`);
-    quickNotification('Zone Updated', `Updated storage zone "${updates.name || id}".`, 'success');
+    fetch('/api/zones', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, updates })
+    })
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          quickNotification('Zone Update Failed', data?.error || 'Could not update zone in PostgreSQL.', 'alert');
+          return;
+        }
+        logActivity('Update Zone', 'Warehouse / Zones', id, `Updated warehouse storage zone configuration for "${updates.name || id}"`);
+        quickNotification('Zone Updated', `Updated storage zone "${updates.name || id}".`, 'success');
+      })
+      .catch(e => quickNotification('Zone Update Failed', e?.message || 'Database error while updating zone.', 'alert'));
   };
 
   const deleteZone = (id: string) => {
@@ -2748,16 +2629,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    setZones(prev => {
-      const updated = prev.filter(z => z.id !== id);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_zones', JSON.stringify(updated));
-      }
-      return updated;
-    });
+    setZones(prev => prev.filter(z => z.id !== id));
 
-    logActivity('Delete Zone', 'Warehouse / Zones', id, `Deleted warehouse storage zone "${target.name}" (${target.code})`);
-    quickNotification('Zone Removed', `Deleted storage zone "${target.name}".`, 'warning');
+    fetch(`/api/zones?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setZones(prev => [...prev, target]);
+          quickNotification('Zone Delete Failed', data?.error || 'Could not delete zone from PostgreSQL.', 'alert');
+          return;
+        }
+        logActivity('Delete Zone', 'Warehouse / Zones', id, `Deleted warehouse storage zone "${target.name}" (${target.code})`);
+        quickNotification('Zone Removed', `Deleted storage zone "${target.name}".`, 'warning');
+      })
+      .catch(e => {
+        setZones(prev => [...prev, target]);
+        quickNotification('Zone Delete Failed', e?.message || 'Database error while deleting zone.', 'alert');
+      });
   };
 
   const markNotificationRead = (id: string) => {
@@ -3124,88 +3012,92 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return users;
   };
 
-  const login = (email: string, pass: string, selectedBranchId?: string, overrideUser?: UserProfile): boolean => {
+  const login = async (email: string, pass: string, selectedBranchId?: string, overrideUser?: UserProfile): Promise<boolean> => {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanNorm = cleanEmail.replace(/yy+/g, 'y');
-    const foundUser = overrideUser || users.find(u => {
-      const uEmail = u.email.trim().toLowerCase();
-      const uNorm = uEmail.replace(/yy+/g, 'y');
-      return (uEmail === cleanEmail || uNorm === cleanNorm) && u.password === pass;
-    });
+    let foundUser: UserProfile | undefined = overrideUser;
+
+    if (!foundUser) {
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password: pass }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success || !data?.user) {
+          quickNotification('Authentication Failed', data?.error || 'Invalid email or passcode.', 'alert');
+          return false;
+        }
+        foundUser = data.user;
+      } catch (e: any) {
+        quickNotification('Authentication Failed', e?.message || 'Unable to reach PostgreSQL authentication service.', 'alert');
+        return false;
+      }
+    }
 
     if (foundUser) {
-      if (!foundUser.isActive) {
+      const safeUser = sanitizeUserForClient(foundUser);
+      if (!safeUser.isActive) {
         quickNotification('Access Denied', 'This user account is currently deactivated.', 'alert');
         return false;
       }
 
-      // Security Guard: Prevent non-superadmin active sessions from unauthorized privilege escalation
-      if (isSuperAdmin(foundUser) && user && !isSuperAdmin(user) && user.id !== foundUser.id && !pass) {
+      if (isSuperAdmin(safeUser) && user && user.id && !isSuperAdmin(user) && user.id !== safeUser.id && !pass) {
         quickNotification('Access Denied', 'Privilege escalation blocked. Authorized Super Admin session required.', 'alert');
         return false;
       }
 
-      // If user wasn't in users state, append them to users
-      if (!users.some(u => u.id === foundUser.id || u.email.toLowerCase() === foundUser.email.toLowerCase())) {
-        setUsers(prev => {
-          const next = [...prev, foundUser];
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
-          }
-          return next;
-        });
+      if (!users.some(u => u.id === safeUser.id || u.email.toLowerCase() === safeUser.email.toLowerCase())) {
+        setUsers(prev => [...prev, safeUser]);
       }
 
-      // Determine target branch
       let targetBranch: Branch;
       if (selectedBranchId === 'all-branches') {
-        targetBranch = isSuperAdmin(foundUser) ? GLOBAL_ALL_BRANCHES : resolveBranchForUser(foundUser, branches);
+        targetBranch = isSuperAdmin(safeUser) ? GLOBAL_ALL_BRANCHES : resolveBranchForUser(safeUser, branches);
       } else if (selectedBranchId) {
-        const allowed = userAccessibleBranches(foundUser);
+        const allowed = userAccessibleBranches(safeUser);
         const match = allowed.find(b => b.id === selectedBranchId);
-        targetBranch = match || resolveBranchForUser(foundUser, branches);
+        targetBranch = match || resolveBranchForUser(safeUser, branches);
       } else {
-        targetBranch = resolveBranchForUser(foundUser, branches);
+        targetBranch = resolveBranchForUser(safeUser, branches);
       }
 
       setIsAuthenticated(true);
-      setUser(foundUser);
+      setUser(safeUser);
       setCurrentBranchState(targetBranch);
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('iskcon_erp_auth', 'true');
-        localStorage.setItem('iskcon_erp_user', JSON.stringify(foundUser));
+        localStorage.setItem('iskcon_erp_user', JSON.stringify(safeUser));
         localStorage.setItem('iskcon_erp_current_branch', JSON.stringify(targetBranch));
       }
-      quickNotification('Hare Krishna!', `Welcome back, ${foundUser.name}. Active Branch: ${targetBranch.name}.`, 'success');
-      
-      // Seed audit log for login immediately with localized state sync
+      quickNotification('Hare Krishna!', `Welcome back, ${safeUser.name}. Active Branch: ${targetBranch.name}.`, 'success');
+
       const logData: AuditLog = {
         id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        userId: foundUser.id,
-        staffName: foundUser.name,
-        role: foundUser.role,
+        userId: safeUser.id,
+        staffName: safeUser.name,
+        role: safeUser.role,
         branch: targetBranch.name,
         branchId: targetBranch.id,
         action: 'User Login',
         module: 'settings',
-        referenceNo: foundUser.id,
-        details: `Staff member "${foundUser.name}" (${foundUser.role}) logged in successfully to branch "${targetBranch.name}" (${targetBranch.code}).`,
+        referenceNo: safeUser.id,
+        details: `Staff member "${safeUser.name}" (${safeUser.role}) logged in successfully to branch "${targetBranch.name}" (${targetBranch.code}).`,
         timestamp: new Date().toISOString()
       };
       setAuditLogs(prev => [logData, ...prev]);
-      
+
       fetch('/api/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(logData),
       }).catch(e => console.warn(e));
 
-      // Auto-route on login if they don't have access to dashboard
-      const isEventUser = foundUser.role === 'Event Staff / Stall Manager' || isEventStaff(foundUser);
-      const allowed = foundUser.permissions && foundUser.permissions.length > 0
-        ? foundUser.permissions
-        : (getDefaultPermissionsForRole(foundUser.role) as ModuleType[]);
+      const isEventUser = safeUser.role === 'Event Staff / Stall Manager' || isEventStaff(safeUser);
+      const allowed = safeUser.permissions && safeUser.permissions.length > 0
+        ? safeUser.permissions
+        : (getDefaultPermissionsForRole(safeUser.role) as ModuleType[]);
       if (isEventUser) {
         setActiveModule('events');
       } else if (!allowed.includes('dashboard') && allowed.length > 0) {
@@ -3220,78 +3112,44 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
-  const resetUserPassword = async (email: string, newPass: string): Promise<boolean> => {
+  const resetUserPassword = async (email: string, newPass: string, securityPin?: string): Promise<boolean> => {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanNorm = cleanEmail.replace(/yy+/g, 'y');
-    let targetUser = users.find(u => {
-      const uEmail = u.email.trim().toLowerCase();
-      const uNorm = uEmail.replace(/yy+/g, 'y');
-      return uEmail === cleanEmail || uNorm === cleanNorm;
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        newPassword: newPass,
+        securityPin: (securityPin || '').trim(),
+      }),
     });
-
-    if (!targetUser) {
-      try {
-        const res = await fetch('/api/users', { cache: 'no-store' });
-        const data = await res.json();
-        if (res.ok && data.success && Array.isArray(data.users)) {
-          hasSyncedUsersFromServerRef.current = true;
-          setUsers(data.users);
-          targetUser = data.users.find((u: UserProfile) => {
-            const uEmail = u.email.trim().toLowerCase();
-            const uNorm = uEmail.replace(/yy+/g, 'y');
-            return uEmail === cleanEmail || uNorm === cleanNorm;
-          });
-        }
-      } catch (e) {}
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.user) {
+      const errMsg = data?.error || 'Could not reset passcode in PostgreSQL database.';
+      quickNotification('Passcode Reset Failed', errMsg, 'alert');
+      throw new Error(errMsg);
     }
 
-    if (!targetUser) {
-      quickNotification('Account Not Found', `No user account found matching "${email}".`, 'alert');
-      return false;
-    }
-
-    try {
-      const res = await fetch('/api/users', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: targetUser.id, password: newPass })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || !data.user) {
-        quickNotification('Passcode Reset Failed', data?.error || 'Could not persist new passcode to database.', 'alert');
-        return false;
+    const savedUser = sanitizeUserForClient(data.user);
+    setUsers(prev => prev.map(u => (u.id === savedUser.id ? savedUser : u)));
+    if (user && user.id === savedUser.id) {
+      const mergedUser = sanitizeUserForClient({ ...user, ...savedUser });
+      setUser(mergedUser);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('iskcon_erp_user', JSON.stringify(mergedUser));
       }
-
-      const savedUser: UserProfile = data.user;
-      setUsers(prev => {
-        const next = prev.map(u => (u.id === targetUser!.id ? savedUser : u));
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
-        }
-        return next;
-      });
-      if (user && user.id === targetUser.id) {
-        setUser(prev => ({ ...prev, ...savedUser }));
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_user', JSON.stringify({ ...user, ...savedUser }));
-        }
-      }
-    } catch (e: any) {
-      console.error('Could not persist reset password to server:', e);
-      quickNotification('Passcode Reset Failed', e?.message || 'Network error while updating passcode.', 'alert');
-      return false;
     }
 
     const logData: AuditLog = {
       id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      userId: targetUser.id,
-      staffName: targetUser.name,
-      role: targetUser.role,
-      branch: targetUser.branch,
+      userId: savedUser.id,
+      staffName: savedUser.name,
+      role: savedUser.role,
+      branch: savedUser.branch,
       action: 'Passcode Reset',
       module: 'settings',
-      referenceNo: targetUser.id,
-      details: `Passcode was successfully reset for staff account "${targetUser.name}" (${targetUser.email}).`,
+      referenceNo: savedUser.id,
+      details: `Passcode was successfully reset for staff account "${savedUser.name}" (${savedUser.email}).`,
       timestamp: new Date().toISOString()
     };
     setAuditLogs(prev => [logData, ...prev]);
@@ -3302,12 +3160,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       body: JSON.stringify(logData),
     }).catch(e => console.warn(e));
 
-    quickNotification('Passcode Reset Successful', `New passcode saved for ${targetUser.name}. You can now authenticate.`, 'success');
+    quickNotification('Passcode Reset Successful', `New passcode saved for ${savedUser.name}. You can now authenticate.`, 'success');
     return true;
   };
 
   const logout = () => {
-    if (user) {
+    if (user && user.id) {
       const logData: AuditLog = {
         id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         userId: user.id,
@@ -3321,7 +3179,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timestamp: new Date().toISOString()
       };
       setAuditLogs(prev => [logData, ...prev]);
-      
+
       fetch('/api/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3329,7 +3187,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }).catch(e => console.warn(e));
     }
 
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+
     setIsAuthenticated(false);
+    setUser(EMPTY_USER);
     if (typeof window !== 'undefined') {
       localStorage.removeItem('iskcon_erp_auth');
       localStorage.removeItem('iskcon_erp_user');

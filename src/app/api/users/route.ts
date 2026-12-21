@@ -5,8 +5,9 @@ import {
   updateUserService,
   softDeleteUserService,
   permanentDeleteUserService,
-  restoreUserService
+  restoreUserService,
 } from '@/lib/services/userService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,25 +15,19 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const includeDeleted = searchParams.get('includeDeleted') === 'true';
-    // Only filter by branch when explicitly requested via ?branchId=... query param
-    // Do NOT filter by implicit x-branch-id header so Staff & RBAC always sees all registered accounts
     const branchId = searchParams.get('branchId') || undefined;
     const users = await getUsers(includeDeleted, branchId);
-    const dbConnected = Boolean(process.env.DATABASE_URL);
     return NextResponse.json(
-      { success: true, users, dbConnected },
+      { success: true, users, dbConnected: true },
       {
         headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate'
-        }
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+        },
       }
     );
-  } catch (error: any) {
-    console.error('Failed to get users:', error);
-    return NextResponse.json(
-      { success: false, users: [], error: error?.message || 'Failed to fetch users' },
-      { status: 500 }
-    );
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch users.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -42,22 +37,18 @@ export async function POST(req: NextRequest) {
     if (body.action === 'restore' && body.id) {
       const success = await restoreUserService(body.id);
       if (!success) {
-        return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+        return NextResponse.json({ success: false, dbConnected: true, error: 'User not found' }, { status: 404 });
       }
-      return NextResponse.json({ success: true });
+      return NextResponse.json({ success: true, dbConnected: true });
     }
     if (!body?.name?.trim() || !body?.email?.trim()) {
       return NextResponse.json({ success: false, error: 'Name and email are required' }, { status: 400 });
     }
     const newUser = await createUser(body);
-    return NextResponse.json({ success: true, user: newUser }, { status: 201 });
-  } catch (error: any) {
-    console.error('Failed to create user:', error);
-    const status = error?.status || (error?.code === 'P2002' ? 409 : 500);
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to create user' },
-      { status }
-    );
+    return NextResponse.json({ success: true, user: newUser, dbConnected: true }, { status: 201 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to create user.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -70,16 +61,12 @@ export async function PUT(req: NextRequest) {
     }
     const updated = await updateUserService(id, updates);
     if (!updated) {
-      return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+      return NextResponse.json({ success: false, dbConnected: true, error: 'User not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, user: updated });
-  } catch (error: any) {
-    console.error('Failed to update user:', error);
-    const status = error?.status || (error?.code === 'P2002' ? 409 : 500);
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to update user' },
-      { status }
-    );
+    return NextResponse.json({ success: true, user: updated, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to update user.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -99,15 +86,12 @@ export async function DELETE(req: NextRequest) {
       : await softDeleteUserService(id, deletedBy);
 
     if (!success) {
-      return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+      return NextResponse.json({ success: false, dbConnected: true, error: 'User not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true, isPermanent: permanent });
-  } catch (error: any) {
-    console.error('Failed to delete user:', error);
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to delete user' },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, isPermanent: permanent, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to delete user.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

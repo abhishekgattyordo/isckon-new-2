@@ -3,9 +3,11 @@ import { getEvents } from './eventService';
 import { getProducts } from './productService';
 
 export async function getReportsSummary(branchId?: string) {
-  const orders = await getOrders(branchId);
-  const events = await getEvents(false, branchId);
-  const products = await getProducts(false, branchId);
+  const [orders, events, products] = await Promise.all([
+    getOrders(branchId),
+    getEvents(false, branchId),
+    getProducts(false, branchId),
+  ]);
 
   let totalBookRevenue = 0;
   let totalGiftRevenue = 0;
@@ -38,15 +40,20 @@ export async function getReportsSummary(branchId?: string) {
     });
   });
 
-  // Calculate top-selling book
   const sortedBooks = Object.values(bookSalesMap).sort((a, b) => b.count - a.count);
-  const topSellingBook = sortedBooks[0]?.title || (products.find(p => p.category?.toLowerCase().includes('book'))?.name || 'Bhagavad-gita As It Is');
+  const topSellingBook =
+    sortedBooks[0]?.title ||
+    (products.find((p: any) => p.category?.toLowerCase().includes('book'))?.name || 'N/A');
 
   const activeStallsCount = events.filter(e => e.status === 'active').length;
-  const totalInventoryValue = products.reduce((acc, p) => acc + (Number(p.stock || 0) * Number(p.cost || 0)), 0);
+  const totalInventoryValue = products.reduce(
+    (acc: number, p: any) => acc + (Number(p.stock || 0) * Number(p.cost || 0)),
+    0
+  );
 
   return {
     success: true,
+    dbConnected: true,
     branchId: branchId || 'all',
     summary: {
       totalRevenue: Math.round(totalOrdersRevenue),
@@ -58,7 +65,7 @@ export async function getReportsSummary(branchId?: string) {
       gstCollectedTotal: Math.round(totalGstCollected),
       inventoryValue: Math.round(totalInventoryValue),
       productCount: products.length,
-      currency: '₹ (INR)'
-    }
+      currency: '₹ (INR)',
+    },
   };
 }

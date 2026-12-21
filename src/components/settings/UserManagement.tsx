@@ -3,7 +3,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { UserProfile, ModuleType } from '../../types';
-import { INITIAL_BRANCHES } from '../../data/initialData';
 import {
   ALL_SYSTEM_MODULES,
   isSuperAdmin,
@@ -70,9 +69,9 @@ export const UserManagement: React.FC = () => {
     setEmail('');
     setPassword('');
     setRole('Store Executive');
-    const defaultBranch = branches[0] || INITIAL_BRANCHES[0];
-    setSelectedBranchId(defaultBranch.id);
-    setAccessibleBranchIds([defaultBranch.id]);
+    const defaultBranch = branches[0];
+    setSelectedBranchId(defaultBranch?.id || '');
+    setAccessibleBranchIds(defaultBranch ? [defaultBranch.id] : []);
     setIsMultiBranch(false);
     setShift('08:00 – 17:00 IST');
     setIsActive(true);
@@ -86,10 +85,10 @@ export const UserManagement: React.FC = () => {
     setEmail('');
     setPassword('');
     setRole('Super Admin');
-    const defaultBranch = branches[0] || INITIAL_BRANCHES[0];
-    setSelectedBranchId(defaultBranch.id);
+    const defaultBranch = branches[0];
+    setSelectedBranchId(defaultBranch?.id || 'all-branches');
     setIsMultiBranch(true);
-    setAccessibleBranchIds(branches.map(b => b.id));
+    setAccessibleBranchIds(branches.length > 0 ? branches.map(b => b.id) : ['*']);
     setShift('24/7 Global Oversight');
     setIsActive(true);
     setSelectedPermissions(getDefaultPermissionsForRole('Super Admin') as ModuleType[]);
@@ -162,18 +161,25 @@ export const UserManagement: React.FC = () => {
       return;
     }
 
-    const chosenBranch = branches.find(b => b.id === selectedBranchId) || branches[0] || INITIAL_BRANCHES[0];
+    const chosenBranch = branches.find(b => b.id === selectedBranchId) || branches[0];
+    if (!chosenBranch && !isSuperAdmin({ role } as any)) {
+      quickNotification('Branch Required', 'No active branch found in the database. Please create a branch before adding staff.', 'alert');
+      return;
+    }
+
+    const branchIdVal = chosenBranch?.id || 'all-branches';
+    const branchNameVal = chosenBranch?.name || 'All Branches (Central HQ)';
     const finalAccessible = isMultiBranch && accessibleBranchIds.length > 0
-      ? Array.from(new Set([chosenBranch.id, ...accessibleBranchIds]))
-      : [chosenBranch.id];
+      ? Array.from(new Set([branchIdVal, ...accessibleBranchIds]))
+      : [branchIdVal];
 
     const trimmedPassword = password.trim();
     const userData: Partial<UserProfile> & Omit<UserProfile, 'id' | 'password'> = {
       name: name.trim(),
       email: email.trim().toLowerCase(),
       role,
-      branch: chosenBranch.name,
-      branchId: chosenBranch.id,
+      branch: branchNameVal,
+      branchId: branchIdVal,
       accessibleBranchIds: isSuperAdmin({ role } as any) ? ['*'] : finalAccessible,
       shift,
       isActive,

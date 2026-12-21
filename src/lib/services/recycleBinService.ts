@@ -1,4 +1,4 @@
-import { RecycleBinItem, RecycleItemType, Product, UserProfile, MaterialInwardNote, SalesEvent } from '../../types';
+import { RecycleBinItem, RecycleItemType } from '../../types';
 import { getDeletedProducts, restoreProductService, permanentDeleteProductService } from './productService';
 import { getDeletedUsers, restoreUserService, permanentDeleteUserService } from './userService';
 import { getDeletedInwardNotes, restoreInwardNoteService, permanentDeleteInwardNoteService } from './inwardService';
@@ -6,10 +6,10 @@ import { getDeletedEvents, restoreEventService, permanentDeleteEventService } fr
 
 export async function getAllRecycleBinItems(): Promise<RecycleBinItem[]> {
   const [products, users, inwardNotes, events] = await Promise.all([
-    getDeletedProducts().catch(() => [] as Product[]),
-    getDeletedUsers().catch(() => [] as UserProfile[]),
-    getDeletedInwardNotes().catch(() => [] as MaterialInwardNote[]),
-    getDeletedEvents().catch(() => [] as SalesEvent[]),
+    getDeletedProducts(),
+    getDeletedUsers(),
+    getDeletedInwardNotes(),
+    getDeletedEvents(),
   ]);
 
   const items: RecycleBinItem[] = [];

@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getAllocatedInventory,
-  getEventAllocations,
   saveEventAllocation,
-  deleteEventAllocation
+  deleteEventAllocation,
 } from '@/lib/services/eventService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,11 +17,11 @@ export async function GET(req: NextRequest) {
     const userEmail = searchParams.get('userEmail') || managerEmail || undefined;
     const userRole = searchParams.get('userRole') || undefined;
 
-    const allocations = await getAllocatedInventory(eventId, userEmail, userRole, stallId).catch(() => []);
-
-    return NextResponse.json({ success: true, allocations });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message, allocations: [] }, { status: 500 });
+    const allocations = await getAllocatedInventory(eventId, userEmail, userRole, stallId);
+    return NextResponse.json({ success: true, dbConnected: true, allocations });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch event allocations.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -32,9 +32,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'eventId and sku are required' }, { status: 400 });
     }
     const allocation = await saveEventAllocation(body);
-    return NextResponse.json({ success: true, allocation }, { status: 201 });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    return NextResponse.json({ success: true, dbConnected: true, allocation }, { status: 201 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to save event allocation.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
@@ -46,8 +47,12 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Allocation ID is required' }, { status: 400 });
     }
     const success = await deleteEventAllocation(id);
-    return NextResponse.json({ success });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    if (!success) {
+      return NextResponse.json({ success: false, dbConnected: true, error: 'Allocation not found' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, dbConnected: true });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to delete event allocation.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

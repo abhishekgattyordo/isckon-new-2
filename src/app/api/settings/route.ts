@@ -1,22 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSettings, updateSettings, DEFAULT_SETTINGS } from '@/lib/services/settingsService';
+import { getSettings, updateSettings } from '@/lib/services/settingsService';
+import { formatApiError } from '@/lib/prisma';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const settings = await getSettings().catch(() => DEFAULT_SETTINGS);
-    return NextResponse.json({ success: true, settings: settings || DEFAULT_SETTINGS });
-  } catch (error: any) {
-    return NextResponse.json({ success: true, settings: DEFAULT_SETTINGS, error: error?.message }, { status: 200 });
+    const settings = await getSettings();
+    return NextResponse.json({ success: true, dbConnected: true, settings });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to fetch system settings.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => ({}));
-    const settings = await updateSettings(body).catch(() => DEFAULT_SETTINGS);
-    return NextResponse.json({ success: true, settings: settings || DEFAULT_SETTINGS });
-  } catch (error: any) {
-    return NextResponse.json({ success: true, settings: DEFAULT_SETTINGS, error: error?.message }, { status: 200 });
+    const body = await req.json();
+    const settings = await updateSettings(body);
+    return NextResponse.json({ success: true, dbConnected: true, settings });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to update system settings.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }
-

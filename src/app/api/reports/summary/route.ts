@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getReportsSummary } from '@/lib/services/reportService';
+import { formatApiError } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +10,8 @@ export async function GET(req: NextRequest) {
     const branchId = url.searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
     const reportData = await getReportsSummary(branchId);
     return NextResponse.json(reportData);
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to generate reports summary.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

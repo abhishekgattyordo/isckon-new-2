@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getUsers } from '@/lib/services/userService';
 import { isBranchAdmin } from '@/lib/authUtils';
+import { getSessionFromRequest } from '@/lib/serverAuth';
+import { formatApiError } from '@/lib/prisma';
 import {
   parseExcelWorkbookBuffer,
   analyzeBulkImportRows,
@@ -19,8 +21,9 @@ async function resolveAdminActor(
   req: NextRequest,
   extra?: { userEmail?: string; userId?: string }
 ) {
-  const headerEmail = req.headers.get('x-user-email') || extra?.userEmail || '';
-  const headerId = req.headers.get('x-user-id') || extra?.userId || '';
+  const session = getSessionFromRequest(req);
+  const headerEmail = session?.email || req.headers.get('x-user-email') || extra?.userEmail || '';
+  const headerId = session?.userId || req.headers.get('x-user-id') || extra?.userId || '';
   const emailNorm = headerEmail.trim().toLowerCase();
   const idNorm = headerId.trim();
 
@@ -265,10 +268,8 @@ export async function POST(req: NextRequest) {
         'Cache-Control': 'no-store',
       },
     });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error?.message || 'Failed to process Excel bulk import.' },
-      { status: 500 }
-    );
+  } catch (error) {
+    const formatted = formatApiError(error, 'Failed to process Excel bulk import.');
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

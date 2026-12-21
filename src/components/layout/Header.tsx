@@ -88,28 +88,36 @@ export const Header: React.FC = () => {
     };
     message?: string;
   }>({
-    connected: true,
-    status: 'Connected',
+    connected: false,
+    status: 'Checking...',
     engine: 'PostgreSQL',
     orm: 'Prisma Client',
-    database: 'iskcon',
-    host: '139.59.59.179:5432',
-    latencyMs: 164,
-    counts: { users: 4, products: 26, branches: 6, orders: 34, inwards: 15 },
+    latencyMs: null,
   });
 
   const fetchDbStatus = async () => {
     setIsCheckingDb(true);
     try {
-      const res = await fetch('/api/db-status');
-      const data = await res.json();
-      setDbStatus(data);
+      const res = await fetch('/api/db-status', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      setDbStatus({
+        connected: Boolean(res.ok && data?.connected),
+        status: data?.status || (res.ok ? 'Connected' : 'Disconnected'),
+        engine: data?.engine || 'PostgreSQL',
+        orm: data?.orm || 'Prisma Client',
+        database: data?.database,
+        host: data?.host,
+        latencyMs: data?.latencyMs ?? null,
+        serverTime: data?.serverTime,
+        counts: data?.counts,
+        message: data?.message || data?.error,
+      });
     } catch (err: any) {
       setDbStatus(prev => ({
         ...prev,
         connected: false,
-        status: 'Error',
-        message: err.message || 'Connection failed'
+        status: 'Disconnected',
+        message: err?.message || 'Connection failed'
       }));
     } finally {
       setIsCheckingDb(false);
@@ -124,7 +132,7 @@ export const Header: React.FC = () => {
     ? userAccessibleBranches(user)
     : (branches && branches.length > 0 ? branches : []);
 
-  const unreadCount = 5; // Hardcoded to match screenshot's unread number 5 beautifully!
+  const unreadCount = notifications.filter(n => !n.read).length;
 
   const getModuleLabel = (mod: string) => {
     switch (mod) {
@@ -226,7 +234,7 @@ export const Header: React.FC = () => {
                 )}
               </span>
               <span className="font-bold text-[11px] truncate leading-tight">
-                {currentBranch?.name || 'Mayapur HQ Central'}
+                {currentBranch?.name || 'No Branch Selected'}
               </span>
             </div>
             {(accessibleBranches.length > 1 || isSuperAdmin(user)) && (
@@ -410,10 +418,10 @@ export const Header: React.FC = () => {
             </div>
             <div className="hidden md:flex flex-col">
               <span className="text-xs font-bold text-[#1F1916] dark:text-white leading-tight truncate max-w-[120px]">
-                {user?.name || 'Radha Govinda Das'}
+                {user?.name || 'Staff Member'}
               </span>
               <span className="text-[10px] text-[#786C65] dark:text-slate-400 font-semibold leading-none mt-0.5">
-                {user?.role || 'Store Manager'}
+                {user?.role || 'Staff'}
               </span>
             </div>
             <ChevronDown className="w-3.5 h-3.5 text-[#786C65] hidden md:block" />
@@ -422,11 +430,11 @@ export const Header: React.FC = () => {
           {showProfileMenu && (
             <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2D9] dark:border-slate-800 shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150">
               <div className="p-4 border-b border-[#E8E2D9] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950/60">
-                <p className="font-bold text-xs text-[#1F1916] dark:text-white">{user?.name || 'Radha Govinda Das'}</p>
-                <p className="text-[11px] text-[#786C65] dark:text-slate-400">{user?.email || 'manager@aura-retail.org'}</p>
+                <p className="font-bold text-xs text-[#1F1916] dark:text-white">{user?.name || 'Staff Member'}</p>
+                <p className="text-[11px] text-[#786C65] dark:text-slate-400">{user?.email || ''}</p>
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 text-[#B45309] dark:text-amber-400 text-[10px] font-bold border border-[#FDE68A]/50">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
-                  <span>Branch: {currentBranch?.name || user?.branch}</span>
+                  <span>Branch: {currentBranch?.name || user?.branch || 'Unassigned'}</span>
                 </div>
               </div>
 
@@ -517,8 +525,12 @@ export const Header: React.FC = () => {
                 <div>
                   <h3 className="font-bold text-sm text-[#1F1916] dark:text-white flex items-center gap-2">
                     <span>PostgreSQL Database Connectivity</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                      LIVE
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                      dbStatus.connected
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                    }`}>
+                      {dbStatus.connected ? 'LIVE' : 'OFFLINE'}
                     </span>
                   </h3>
                   <p className="text-[11px] text-[#786C65] dark:text-slate-400">
@@ -561,7 +573,7 @@ export const Header: React.FC = () => {
                   <p className="text-xs opacity-90 leading-relaxed">
                     {dbStatus.connected
                       ? 'The application is actively reading and persisting state directly to your remote PostgreSQL instance using Prisma ORM.'
-                      : (dbStatus.message || 'Unable to connect to PostgreSQL database. Checking fallback storage.')}
+                      : (dbStatus.message || 'Unable to connect to PostgreSQL database. Check DATABASE_URL and database server connectivity.')}
                   </p>
                 </div>
               </div>
@@ -574,15 +586,15 @@ export const Header: React.FC = () => {
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <span className="text-[10px] uppercase font-bold text-slate-400">Database Name</span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 font-mono">{dbStatus.database || 'iskcon'}</p>
+                  <p className="font-bold text-slate-800 dark:text-slate-200 font-mono">{dbStatus.database || '—'}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <span className="text-[10px] uppercase font-bold text-slate-400">Host & Port</span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 font-mono truncate">{dbStatus.host || '139.59.59.179:5432'}</p>
+                  <p className="font-bold text-slate-800 dark:text-slate-200 font-mono truncate">{dbStatus.host || '—'}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <span className="text-[10px] uppercase font-bold text-slate-400">ORM / Client</span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200">{dbStatus.orm || 'Prisma 5.22'}</p>
+                  <p className="font-bold text-slate-800 dark:text-slate-200">{dbStatus.orm || 'Prisma Client'}</p>
                 </div>
               </div>
 
