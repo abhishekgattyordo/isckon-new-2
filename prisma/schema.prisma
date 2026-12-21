@@ -399,3 +399,14 @@ model StallMemberDiscountLedger {
 
   @@map("stall_member_discount_ledger")
 }
+
+model Category {
+  id          String   @id
+  name        String   @unique
+  description String?
+  branchId    String?  @map("branch_id")
+  branchName  String?  @map("branch_name")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("categories")
+}

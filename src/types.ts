@@ -219,6 +219,7 @@ export interface SalesTag {
   name: string;
   discount: number; // percentage (0 to 100)
   badgeColor?: string;
+  category?: string;
 }
 
 export type PaymentMethod = 'cash' | 'upi' | 'card' | 'split' | 'apple_pay';

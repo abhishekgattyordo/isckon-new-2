@@ -124,7 +124,9 @@ export const POSTerminal: React.FC = () => {
     activeStall,
     setActiveStall,
     isStallRestricted,
-    events
+    events,
+    categories: masterCategories,
+    addCategory
   } = useERP();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -183,6 +185,10 @@ export const POSTerminal: React.FC = () => {
   const [customTagName, setCustomTagName] = useState('Special VIP Discount');
   const [customTagType, setCustomTagType] = useState<'percentage' | 'flat'>('percentage');
   const [customTagValue, setCustomTagValue] = useState<number | string>(10);
+  const [customTagCategory, setCustomTagCategory] = useState<string>('Books & Scriptures');
+  const [isAddCategoryModalOpen, setIsAddCategoryModalOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
 
   // States for confirming product details before adding to cart
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
@@ -2849,11 +2855,12 @@ export const POSTerminal: React.FC = () => {
                   return;
                 }
 
-                const newCustomTag: SalesTag & { type?: 'percentage' | 'flat'; isCustom?: boolean } = {
+                const newCustomTag: SalesTag & { type?: 'percentage' | 'flat'; isCustom?: boolean; category?: string } = {
                   id: `custom-adhoc-${Date.now()}`,
                   name: customTagName.trim() || 'Custom Ad-hoc Discount',
                   discount: val,
                   type: customTagType,
+                  category: customTagCategory,
                   badgeColor: 'bg-purple-100 text-purple-700'
                 };
 
@@ -2879,6 +2886,37 @@ export const POSTerminal: React.FC = () => {
                   placeholder="e.g. VIP Donor Discount, Manager Special"
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                 />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Category
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddCategoryModalOpen(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 transition-colors cursor-pointer"
+                    title="Add New Category"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Add New</span>
+                  </button>
+                </div>
+                <select
+                  value={customTagCategory}
+                  onChange={(e) => setCustomTagCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
+                >
+                  {Array.from(new Set([
+                    ...(masterCategories || []).map(c => c.name),
+                    ...(effectiveCatalog || []).map(p => p.category),
+                    'Books & Scriptures',
+                    'General Merchandise'
+                  ])).filter(Boolean).sort().map(cat => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2932,6 +2970,88 @@ export const POSTerminal: React.FC = () => {
                   className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-600/20"
                 >
                   Apply Custom Tag
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add New Category Modal */}
+      {isAddCategoryModalOpen && (
+        <div className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white">Add New Category</h3>
+              <button
+                type="button"
+                onClick={() => setIsAddCategoryModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = newCategoryName.trim();
+                if (!trimmed) {
+                  alert('Please enter a category name.');
+                  return;
+                }
+                const existingCats = Array.from(new Set([
+                  ...(masterCategories || []).map(c => c.name.toLowerCase()),
+                  ...(effectiveCatalog || []).map(p => (p.category || '').toLowerCase())
+                ]));
+                if (existingCats.includes(trimmed.toLowerCase())) {
+                  alert(`Category "${trimmed}" already exists.`);
+                  return;
+                }
+
+                setIsCreatingCategory(true);
+                try {
+                  const created = await addCategory({ name: trimmed, description: 'Created via POS Custom Tag' });
+                  setCustomTagCategory(created?.name || trimmed);
+                  setNewCategoryName('');
+                  setIsAddCategoryModalOpen(false);
+                  quickNotification('Category Created', `New category "${created?.name || trimmed}" saved to database successfully.`, 'success');
+                } catch (err: any) {
+                  alert(err?.message || 'Failed to create category');
+                } finally {
+                  setIsCreatingCategory(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Category Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="e.g. Special Events, Festival Items"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAddCategoryModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingCategory}
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  {isCreatingCategory ? 'Saving...' : 'Save Category'}
                 </button>
               </div>
             </form>
