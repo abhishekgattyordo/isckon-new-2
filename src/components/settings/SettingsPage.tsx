@@ -44,6 +44,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
     zones,
     branches,
     users,
+    refreshBranches,
+    refreshUsers,
     user
   } = useERP();
   const isSuper = isSuperAdmin(user);
@@ -51,6 +53,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
     if (initialTab) return initialTab;
     return isSuperAdmin(user) ? 'branding' : 'warehouses';
   });
+
+  useEffect(() => {
+    refreshBranches();
+    refreshUsers();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'branches') {
+      refreshBranches();
+    } else if (activeTab === 'users') {
+      refreshUsers();
+      refreshBranches();
+    }
+  }, [activeTab]);
 
   // Sales tag form states
   const [newTagName, setNewTagName] = useState('');

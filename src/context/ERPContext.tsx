@@ -54,14 +54,16 @@ interface ERPContextType {
   branches: Branch[];
   currentBranch: Branch;
   setCurrentBranch: (branch: Branch) => void;
-  addBranch: (branch: Omit<Branch, 'id'>) => Promise<Branch>;
+  addBranch: (branch: Omit<Branch, 'id'>) => Promise<Branch | null>;
   updateBranch: (id: string, updates: Partial<Branch>) => Promise<Branch | null>;
   deleteBranch: (id: string) => Promise<boolean>;
+  refreshBranches: () => Promise<Branch[]>;
   userAccessibleBranches: (targetUser?: UserProfile) => Branch[];
   products: Product[];
   addProduct: (product: Omit<Product, 'id'>) => void;
   updateProduct: (id: string, updates: Partial<Product>) => void;
   deleteProduct: (id: string) => void;
+  refreshProducts: () => Promise<Product[]>;
   categories: CategoryItem[];
   addCategory: (data: Partial<CategoryItem>) => Promise<CategoryItem>;
   inwardNotes: MaterialInwardNote[];
@@ -73,8 +75,10 @@ interface ERPContextType {
   addSupplier: (supplier: Omit<Supplier, 'id' | 'createdAt' | 'code'> & { id?: string; code?: string }) => Supplier;
   updateSupplier: (id: string, updates: Partial<Supplier>) => void;
   deleteSupplier: (id: string) => void;
+  refreshSuppliers: () => Promise<Supplier[]>;
   batches: InventoryBatch[];
   setBatches: React.Dispatch<React.SetStateAction<InventoryBatch[]>>;
+  refreshBatches: () => Promise<InventoryBatch[]>;
   zones: WarehouseZone[];
   addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => void;
   updateZone: (id: string, updates: Partial<WarehouseZone>) => void;
@@ -107,9 +111,9 @@ interface ERPContextType {
   deleteSalesTag: (id: string) => void;
   user: UserProfile;
   users: UserProfile[];
-  addUser: (newUser: Omit<UserProfile, 'id'>) => void;
-  updateUser: (id: string, updates: Partial<UserProfile>) => void;
-  deleteUser: (id: string) => void;
+  addUser: (newUser: Omit<UserProfile, 'id'>) => Promise<UserProfile | null>;
+  updateUser: (id: string, updates: Partial<UserProfile>) => Promise<UserProfile | null>;
+  deleteUser: (id: string) => Promise<boolean>;
   cart: CartItem[];
   addToCart: (product: Product, quantity?: number, batchId?: string) => void;
   removeFromCart: (productId: string, batchId?: string) => void;
@@ -159,7 +163,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
       }
       const path = window.location.pathname.replace(/^\//, '');
-      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'inventory', 'pos', 'barcode', 'events', 'reports', 'settings', 'audit', 'recycle_bin'];
+      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
       if (validModules.includes(path as ModuleType | 'audit')) {
         return path as ModuleType | 'audit';
       }
@@ -184,7 +188,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const handlePopState = () => {
       if (typeof window === 'undefined') return;
       const path = window.location.pathname.replace(/^\//, '');
-      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'inventory', 'pos', 'barcode', 'events', 'reports', 'settings', 'audit', 'recycle_bin'];
+      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
       if (validModules.includes(path as ModuleType | 'audit')) {
         setActiveModuleState(path as ModuleType | 'audit');
       } else {
@@ -321,6 +325,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const activeFetchIdRef = React.useRef<number>(0);
+  const hasSyncedUsersFromServerRef = React.useRef<boolean>(false);
 
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [allInwardNotes, setAllInwardNotes] = useState<MaterialInwardNote[]>([]);
@@ -797,70 +802,91 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [resolved];
   };
 
-  const addBranch = async (branchData: Omit<Branch, 'id'>): Promise<Branch> => {
-    const newBranch: Branch = {
-      ...branchData,
-      id: `branch-${branchData.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString(36)}`,
-      isActive: branchData.isActive !== false
-    };
-
-    setBranches(prev => {
-      const updated = [...prev, newBranch];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
-      }
-      return updated;
-    });
-
+  const refreshBranches = async (): Promise<Branch[]> => {
     try {
-      await fetch('/api/branches', {
+      const res = await fetch('/api/branches', { cache: 'no-store' });
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.branches)) {
+        setBranches(data.branches);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_branches', JSON.stringify(data.branches));
+        }
+        return data.branches;
+      }
+    } catch (e) {
+      console.warn('Failed to refresh branches:', e);
+    }
+    return branches;
+  };
+
+  const addBranch = async (branchData: Omit<Branch, 'id'>): Promise<Branch | null> => {
+    try {
+      const res = await fetch('/api/branches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newBranch)
+        body: JSON.stringify(branchData)
       });
-    } catch (e) {
-      console.warn('Failed to save branch to server:', e);
-    }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.branch) {
+        quickNotification('Branch Creation Failed', data?.error || 'Could not save new branch to the database.', 'alert');
+        return null;
+      }
 
-    quickNotification('Branch Created', `Branch "${newBranch.name}" (${newBranch.code}) registered successfully.`, 'success');
-    return newBranch;
+      const savedBranch: Branch = data.branch;
+      setBranches(prev => {
+        const filtered = prev.filter(b => b.id !== savedBranch.id);
+        const updated = [...filtered, savedBranch];
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
+        }
+        return updated;
+      });
+
+      quickNotification('Branch Created', `Branch "${savedBranch.name}" (${savedBranch.code}) saved to database.`, 'success');
+      return savedBranch;
+    } catch (e: any) {
+      console.error('Failed to save branch to server:', e);
+      quickNotification('Branch Creation Failed', e?.message || 'Network error while saving branch.', 'alert');
+      return null;
+    }
   };
 
   const updateBranch = async (id: string, updates: Partial<Branch>): Promise<Branch | null> => {
-    let updatedBranch: Branch | null = null;
-    setBranches(prev => {
-      const updated = prev.map(b => {
-        if (b.id === id) {
-          updatedBranch = { ...b, ...updates };
-          return updatedBranch;
-        }
-        return b;
-      });
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
-      }
-      return updated;
-    });
-
-    if (currentBranch.id === id && updatedBranch) {
-      setCurrentBranchState(updatedBranch);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_current_branch', JSON.stringify(updatedBranch));
-      }
-    }
-
     try {
-      await fetch('/api/branches', {
+      const res = await fetch('/api/branches', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...updates })
       });
-    } catch (e) {
-      console.warn('Failed to update branch on server:', e);
-    }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.branch) {
+        quickNotification('Branch Update Failed', data?.error || 'Could not update branch in the database.', 'alert');
+        return null;
+      }
 
-    quickNotification('Branch Updated', 'Branch configuration updated.', 'success');
-    return updatedBranch;
+      const savedBranch: Branch = data.branch;
+      setBranches(prev => {
+        const updated = prev.map(b => (b.id === id ? savedBranch : b));
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
+        }
+        return updated;
+      });
+
+      if (currentBranch.id === id) {
+        setCurrentBranchState(savedBranch);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_current_branch', JSON.stringify(savedBranch));
+        }
+      }
+
+      quickNotification('Branch Updated', `Branch "${savedBranch.name}" changes saved.`, 'success');
+      return savedBranch;
+    } catch (e: any) {
+      console.error('Failed to update branch on server:', e);
+      quickNotification('Branch Update Failed', e?.message || 'Network error while updating branch.', 'alert');
+      return null;
+    }
   };
 
   const deleteBranch = async (id: string): Promise<boolean> => {
@@ -868,40 +894,45 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       quickNotification('Action Blocked', 'Cannot delete the only branch in the system.', 'alert');
       return false;
     }
-
-    setBranches(prev => {
-      const updated = prev.filter(b => b.id !== id);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
-      }
-      return updated;
-    });
-
     if (currentBranch.id === id) {
-      const remaining = branches.filter(b => b.id !== id);
-      if (remaining.length > 0) {
-        setCurrentBranch(remaining[0]);
-      }
+      quickNotification('Action Blocked', 'Cannot delete the currently active operating branch.', 'alert');
+      return false;
     }
 
     try {
-      await fetch(`/api/branches?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/branches?id=${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
-    } catch (e) {
-      console.warn('Failed to delete branch on server:', e);
-    }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        quickNotification('Branch Delete Failed', data?.error || 'Could not delete branch from the database.', 'alert');
+        return false;
+      }
 
-    quickNotification('Branch Removed', 'The branch was deleted.', 'warning');
-    return true;
+      setBranches(prev => {
+        const updated = prev.filter(b => b.id !== id);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_branches', JSON.stringify(updated));
+        }
+        return updated;
+      });
+
+      quickNotification('Branch Removed', 'The branch was deleted from the database.', 'warning');
+      return true;
+    } catch (e: any) {
+      console.error('Failed to delete branch on server:', e);
+      quickNotification('Branch Delete Failed', e?.message || 'Network error while deleting branch.', 'alert');
+      return false;
+    }
   };
 
   useEffect(() => {
     // Fast initial load of users and branches for immediate login readiness
-    fetch('/api/users')
+    fetch('/api/users', { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
-        if (data.success && Array.isArray(data.users) && data.users.length > 0) {
+        if (data.success && Array.isArray(data.users)) {
+          hasSyncedUsersFromServerRef.current = true;
           setUsers(data.users);
           if (typeof window !== 'undefined') {
             localStorage.setItem('iskcon_erp_users', JSON.stringify(data.users));
@@ -925,11 +956,26 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .catch(() => {});
 
-    fetch('/api/branches')
+    fetch('/api/branches', { cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
         if (data.success && Array.isArray(data.branches) && data.branches.length > 0) {
           setBranches(data.branches);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_branches', JSON.stringify(data.branches));
+          }
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/suppliers', { cache: 'no-store' })
+      .then(r => r.json())
+      .then(data => {
+        if (data.success && Array.isArray(data.suppliers) && data.suppliers.length > 0) {
+          setSuppliers(data.suppliers);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(data.suppliers));
+          }
         }
       })
       .catch(() => {});
@@ -944,33 +990,46 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const bId = currentBranch?.id;
         const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
         const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
-        const isSuper = isSuperAdmin(user);
-        const userFetchUrl = isSuper || !bId || bId === 'all-branches' ? '/api/users' : `/api/users${branchQuery}`;
 
-        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes] = await Promise.all([
+        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes] = await Promise.all([
           fetch(`/api/audit${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/products${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/inward${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/orders${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/events${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(userFetchUrl, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/users', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch('/api/recycle-bin').then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/branches').then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/branches', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/barcodes${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/batches${branchQuery}`, { headers: branchHeaders }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/events/allocations').then(r => r.json()).catch(() => ({ success: false }))
+          fetch('/api/events/allocations').then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
         ]);
 
         if (fetchId !== activeFetchIdRef.current) {
           return;
         }
 
+        if (suppliersRes.success && Array.isArray(suppliersRes.suppliers) && suppliersRes.suppliers.length > 0) {
+          setSuppliers(suppliersRes.suppliers);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(suppliersRes.suppliers));
+          }
+        }
+
         if (usersRes.success && Array.isArray(usersRes.users)) {
+          hasSyncedUsersFromServerRef.current = true;
           setUsers(usersRes.users);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_users', JSON.stringify(usersRes.users));
+          }
         }
 
         if (branchesRes.success && Array.isArray(branchesRes.branches) && branchesRes.branches.length > 0) {
           setBranches(branchesRes.branches);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_branches', JSON.stringify(branchesRes.branches));
+          }
         }
 
         if (auditRes.success) {
@@ -1045,13 +1104,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return merged;
           });
-        }
-
-        if (usersRes.success && Array.isArray(usersRes.users) && usersRes.users.length > 0) {
-          setUsers(usersRes.users);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_users', JSON.stringify(usersRes.users));
-          }
         }
 
         if (recycleRes.success && Array.isArray(recycleRes.items)) {
@@ -1282,11 +1334,58 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
 
+  const userRef = React.useRef(user);
+  userRef.current = user;
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('iskcon_erp_users', JSON.stringify(users));
     }
   }, [users]);
+
+  // Keep active logged-in session RBAC, branch assignments, and active status synchronized with live server user list
+  useEffect(() => {
+    if (!hasSyncedUsersFromServerRef.current || !Array.isArray(users) || users.length === 0) return;
+    const currentUser = userRef.current;
+    if (!currentUser || !currentUser.email) return;
+
+    const fresh = users.find(
+      u => u.id === currentUser.id || u.email.toLowerCase().trim() === currentUser.email.toLowerCase().trim()
+    );
+
+    if (!fresh || !fresh.isActive || fresh.isDeleted) {
+      if (isAuthenticated) {
+        setIsAuthenticated(false);
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('iskcon_erp_auth');
+          localStorage.removeItem('iskcon_erp_user');
+        }
+      }
+      return;
+    }
+
+    const perms = Array.isArray(fresh.permissions) && fresh.permissions.length > 0
+      ? fresh.permissions
+      : getDefaultPermissionsForRole(fresh.role);
+
+    const hasChanged =
+      currentUser.id !== fresh.id ||
+      currentUser.name !== fresh.name ||
+      currentUser.role !== fresh.role ||
+      currentUser.branch !== fresh.branch ||
+      currentUser.branchId !== fresh.branchId ||
+      currentUser.isActive !== fresh.isActive ||
+      JSON.stringify(currentUser.permissions || []) !== JSON.stringify(perms) ||
+      JSON.stringify(currentUser.accessibleBranchIds || []) !== JSON.stringify(fresh.accessibleBranchIds || []);
+
+    if (hasChanged) {
+      const merged: UserProfile = { ...currentUser, ...fresh, permissions: perms };
+      setUser(merged);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('iskcon_erp_user', JSON.stringify(merged));
+      }
+    }
+  }, [users, isAuthenticated]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && salesTags && salesTags.length > 0) {
@@ -1995,6 +2094,60 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const refreshSuppliers = async (): Promise<Supplier[]> => {
+    try {
+      const res = await fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json());
+      if (res.success && Array.isArray(res.suppliers)) {
+        setSuppliers(res.suppliers);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_suppliers', JSON.stringify(res.suppliers));
+        }
+        return res.suppliers;
+      }
+    } catch (e) {
+      console.warn('Failed to refresh suppliers:', e);
+    }
+    return suppliers;
+  };
+
+  const refreshProducts = async (): Promise<Product[]> => {
+    try {
+      const bId = currentBranch?.id;
+      const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
+      const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
+      const res = await fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
+      if (res.success && Array.isArray(res.products)) {
+        setAllProducts(res.products);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_all_products', JSON.stringify(res.products));
+        }
+        return res.products;
+      }
+    } catch (e) {
+      console.warn('Failed to refresh products:', e);
+    }
+    return allProducts;
+  };
+
+  const refreshBatches = async (): Promise<InventoryBatch[]> => {
+    try {
+      const bId = currentBranch?.id;
+      const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
+      const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
+      const res = await fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
+      if (res.success && Array.isArray(res.batches)) {
+        setBatches(res.batches);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_batches', JSON.stringify(res.batches));
+        }
+        return res.batches;
+      }
+    } catch (e) {
+      console.warn('Failed to refresh batches:', e);
+    }
+    return batches;
+  };
+
   const addSupplier = (supplierData: Omit<Supplier, 'id' | 'createdAt' | 'code'> & { id?: string; code?: string }): Supplier => {
     const newSupplier: Supplier = {
       ...supplierData,
@@ -2009,6 +2162,20 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setSuppliers(prev => [newSupplier, ...prev]);
+
+    fetch('/api/suppliers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newSupplier)
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (data?.success && data?.supplier) {
+          setSuppliers(prev => prev.map(s => (s.id === newSupplier.id ? data.supplier : s)));
+        }
+      })
+      .catch(e => console.warn('Could not persist supplier to server:', e));
+
     logActivity(
       'Registered New Supplier',
       'suppliers',
@@ -2032,6 +2199,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return s;
       })
     );
+
+    fetch('/api/suppliers', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, updates })
+    }).catch(e => console.warn('Could not update supplier on server:', e));
+
     logActivity('Updated Supplier Details', 'suppliers', id, `Updated information for supplier ID ${id}.`);
     quickNotification('Supplier Updated', 'Vendor records updated successfully.', 'success');
   };
@@ -2040,6 +2214,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = suppliers.find(s => s.id === id);
     if (target) {
       setSuppliers(prev => prev.filter(s => s.id !== id));
+      fetch(`/api/suppliers?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }).catch(e => console.warn('Could not delete supplier on server:', e));
       logActivity('Deleted Supplier', 'suppliers', target.code, `Removed vendor "${target.name}".`);
       quickNotification('Supplier Removed', `Vendor "${target.name}" removed from registry.`, 'info');
     }
@@ -2593,106 +2770,136 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotifications(prev => prev.map(n => ({ ...n, read: true })));
   };
 
-  const addUser = async (newUser: Omit<UserProfile, 'id'>) => {
+  const addUser = async (newUser: Omit<UserProfile, 'id'>): Promise<UserProfile | null> => {
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newUser)
       });
-      const data = await res.json();
-      if (data.success && data.user) {
-        setUsers(prev => {
-          const filtered = prev.filter(u => u.email.toLowerCase().trim() !== data.user.email.toLowerCase().trim() && u.id !== data.user.id);
-          const next = [...filtered, data.user];
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
-          }
-          return next;
-        });
-        logActivity(
-          'Created Staff Account',
-          'settings',
-          data.user.id,
-          `Successfully created new staff account: ${data.user.name} with role "${data.user.role}".`
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.user) {
+        quickNotification('Staff Creation Failed', data?.error || 'Could not save staff account to database.', 'alert');
+        return null;
+      }
+
+      const savedUser: UserProfile = data.user;
+      setUsers(prev => {
+        const filtered = prev.filter(
+          u => u.email.toLowerCase().trim() !== savedUser.email.toLowerCase().trim() && u.id !== savedUser.id
         );
-        quickNotification('User Created', `Successfully added user "${data.user.name}".`, 'success');
-        return;
-      }
-    } catch (e) {
+        const next = [...filtered, savedUser];
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
+        }
+        return next;
+      });
+      logActivity(
+        'Created Staff Account',
+        'settings',
+        savedUser.id,
+        `Successfully created new staff account: ${savedUser.name} with role "${savedUser.role}".`
+      );
+      quickNotification('User Created', `Successfully saved user "${savedUser.name}" to database.`, 'success');
+      return savedUser;
+    } catch (e: any) {
       console.error('Failed to create user in database:', e);
+      quickNotification('Staff Creation Failed', e?.message || 'Network error while saving staff account.', 'alert');
+      return null;
     }
-    const fallbackUser: UserProfile = {
-      ...newUser,
-      id: `user-${Date.now()}`
-    };
-    setUsers(prev => {
-      const filtered = prev.filter(u => u.email.toLowerCase().trim() !== fallbackUser.email.toLowerCase().trim());
-      const next = [...filtered, fallbackUser];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
-      }
-      return next;
-    });
-    quickNotification('User Created', `Successfully added user "${newUser.name}".`, 'success');
   };
 
-  const updateUser = async (id: string, updates: Partial<UserProfile>) => {
-    setUsers(prev => prev.map(u => u.id === id ? { ...u, ...updates } : u));
-    
-    if (user.id === id) {
-      const updatedUser = { ...user, ...updates };
-      setUser(updatedUser);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_user', JSON.stringify(updatedUser));
-      }
-    }
-
+  const updateUser = async (id: string, updates: Partial<UserProfile>): Promise<UserProfile | null> => {
     try {
-      await fetch('/api/users', {
+      const res = await fetch('/api/users', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...updates })
       });
-    } catch (e) {
-      console.warn('Failed to update user in database:', e);
-    }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.user) {
+        quickNotification('Staff Update Failed', data?.error || 'Could not update staff account in database.', 'alert');
+        return null;
+      }
 
-    const targetU = users.find(u => u.id === id);
-    logActivity(
-      'Updated Staff Account',
-      'settings',
-      id,
-      `Updated user profile details for "${targetU?.name || id}".`
-    );
-    quickNotification('User Updated', 'User profile and permissions saved successfully.', 'success');
-  };
+      const savedUser: UserProfile = data.user;
+      setUsers(prev => {
+        const next = prev.map(u => (u.id === id ? savedUser : u));
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
+        }
+        return next;
+      });
 
-  const deleteUser = async (id: string) => {
-    if (id === user.id) {
-      quickNotification('Action Denied', 'You cannot delete your own active session.', 'alert');
-      return;
-    }
-    const targetU = users.find(u => u.id === id);
-    setUsers(prev => prev.filter(u => u.id !== id));
+      if (user.id === id) {
+        const perms = Array.isArray(savedUser.permissions) && savedUser.permissions.length > 0
+          ? savedUser.permissions
+          : getDefaultPermissionsForRole(savedUser.role);
+        const mergedUser = { ...user, ...savedUser, permissions: perms };
+        setUser(mergedUser);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_user', JSON.stringify(mergedUser));
+        }
+      }
 
-    try {
-      await fetch(`/api/users?id=${id}&deletedBy=${encodeURIComponent(user.name || 'Administrator')}`, { method: 'DELETE' });
-    } catch (e) {
-      console.warn('Failed to delete user in database:', e);
-    }
-
-    await fetchRecycleBin();
-
-    if (targetU) {
       logActivity(
-        'Moved Staff Account to Recycle Bin',
+        'Updated Staff Account',
         'settings',
         id,
-        `Moved staff account for "${targetU.name}" (${targetU.role}) to Recycle Bin.`
+        `Updated user profile details for "${savedUser.name}".`
       );
+      quickNotification('User Updated', `Saved profile and permissions for "${savedUser.name}".`, 'success');
+      return savedUser;
+    } catch (e: any) {
+      console.error('Failed to update user in database:', e);
+      quickNotification('Staff Update Failed', e?.message || 'Network error while updating user.', 'alert');
+      return null;
     }
-    quickNotification('User Moved to Recycle Bin', 'Staff account moved to Recycle Bin. You can restore it anytime.', 'warning');
+  };
+
+  const deleteUser = async (id: string): Promise<boolean> => {
+    if (id === user.id) {
+      quickNotification('Action Denied', 'You cannot delete your own active session.', 'alert');
+      return false;
+    }
+    const targetU = users.find(u => u.id === id);
+
+    try {
+      const res = await fetch(
+        `/api/users?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user.name || 'Administrator')}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        quickNotification('Delete Failed', data?.error || 'Could not move user to Recycle Bin.', 'alert');
+        return false;
+      }
+
+      setUsers(prev => {
+        const next = prev.filter(u => u.id !== id);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
+        }
+        return next;
+      });
+
+      await fetchRecycleBin();
+
+      if (targetU) {
+        logActivity(
+          'Moved Staff Account to Recycle Bin',
+          'settings',
+          id,
+          `Moved staff account for "${targetU.name}" (${targetU.role}) to Recycle Bin.`
+        );
+      }
+      quickNotification('User Moved to Recycle Bin', 'Staff account moved to Recycle Bin. You can restore it anytime.', 'warning');
+      return true;
+    } catch (e: any) {
+      console.error('Failed to delete user in database:', e);
+      quickNotification('Delete Failed', e?.message || 'Network error while removing staff account.', 'alert');
+      return false;
+    }
   };
 
   const restoreItem = async (type: RecycleItemType, id: string): Promise<boolean> => {
@@ -2893,6 +3100,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshUsers = async (userList?: UserProfile[]): Promise<UserProfile[]> => {
     if (userList && Array.isArray(userList)) {
+      hasSyncedUsersFromServerRef.current = true;
       setUsers(userList);
       if (typeof window !== 'undefined') {
         localStorage.setItem('iskcon_erp_users', JSON.stringify(userList));
@@ -2900,9 +3108,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return userList;
     }
     try {
-      const res = await fetch('/api/users');
+      const res = await fetch('/api/users', { cache: 'no-store' });
       const data = await res.json();
-      if (data.success && Array.isArray(data.users)) {
+      if (res.ok && data.success && Array.isArray(data.users)) {
+        hasSyncedUsersFromServerRef.current = true;
         setUsers(data.users);
         if (typeof window !== 'undefined') {
           localStorage.setItem('iskcon_erp_users', JSON.stringify(data.users));
@@ -3022,9 +3231,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (!targetUser) {
       try {
-        const res = await fetch('/api/users');
+        const res = await fetch('/api/users', { cache: 'no-store' });
         const data = await res.json();
-        if (data.success && Array.isArray(data.users)) {
+        if (res.ok && data.success && Array.isArray(data.users)) {
+          hasSyncedUsersFromServerRef.current = true;
           setUsers(data.users);
           targetUser = data.users.find((u: UserProfile) => {
             const uEmail = u.email.trim().toLowerCase();
@@ -3040,22 +3250,36 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    setUsers(prev => prev.map(u => u.id === targetUser!.id ? { ...u, password: newPass } : u));
-    if (user && user.id === targetUser!.id) {
-      setUser(prev => ({ ...prev, password: newPass }));
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_user', JSON.stringify({ ...user, password: newPass }));
-      }
-    }
-
     try {
-      await fetch('/api/users', {
+      const res = await fetch('/api/users', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: targetUser!.id, password: newPass })
+        body: JSON.stringify({ id: targetUser.id, password: newPass })
       });
-    } catch (e) {
-      console.warn('Could not persist reset password to server:', e);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.user) {
+        quickNotification('Passcode Reset Failed', data?.error || 'Could not persist new passcode to database.', 'alert');
+        return false;
+      }
+
+      const savedUser: UserProfile = data.user;
+      setUsers(prev => {
+        const next = prev.map(u => (u.id === targetUser!.id ? savedUser : u));
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_users', JSON.stringify(next));
+        }
+        return next;
+      });
+      if (user && user.id === targetUser.id) {
+        setUser(prev => ({ ...prev, ...savedUser }));
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('iskcon_erp_user', JSON.stringify({ ...user, ...savedUser }));
+        }
+      }
+    } catch (e: any) {
+      console.error('Could not persist reset password to server:', e);
+      quickNotification('Passcode Reset Failed', e?.message || 'Network error while updating passcode.', 'alert');
+      return false;
     }
 
     const logData: AuditLog = {
@@ -3124,11 +3348,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addBranch,
         updateBranch,
         deleteBranch,
+        refreshBranches,
         userAccessibleBranches,
         products,
         addProduct,
         updateProduct,
         deleteProduct,
+        refreshProducts,
         inwardNotes,
         addInwardNote,
         updateInwardNote,
@@ -3138,8 +3364,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addSupplier,
         updateSupplier,
         deleteSupplier,
+        refreshSuppliers,
         batches,
         setBatches,
+        refreshBatches,
         zones,
         addZone,
         updateZone,

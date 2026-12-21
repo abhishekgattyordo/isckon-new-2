@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError, isDbUnreachableError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { SalesEvent, EventAllocation, EventTransaction } from '../../types';
 import { INITIAL_EVENTS, INITIAL_ALLOCATIONS } from '../../data/initialData';
@@ -13,7 +13,7 @@ if (!MemoryDb.eventAllocations || MemoryDb.eventAllocations.length === 0) {
 
 export async function getEvents(includeDeleted = false, branchId?: string): Promise<SalesEvent[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const branchFilter = branchId && branchId !== '*' ? {
         OR: [
           { branchId: branchId },
@@ -58,7 +58,7 @@ export async function getEvents(includeDeleted = false, branchId?: string): Prom
       return mapped;
     }
   } catch (error) {
-    console.warn('Prisma getEvents failed, falling back to MemoryDb:', error);
+    handlePrismaError('getEvents', error);
   }
   const list = MemoryDb.events || [];
   let result = includeDeleted ? list : list.filter(e => !e.isDeleted);
@@ -75,7 +75,7 @@ export async function getEvents(includeDeleted = false, branchId?: string): Prom
 
 export async function getDeletedEvents(): Promise<SalesEvent[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbEvents = await prisma.salesEvent.findMany({
         where: { isDeleted: true },
         orderBy: { deletedAt: 'desc' },
@@ -100,7 +100,7 @@ export async function getDeletedEvents(): Promise<SalesEvent[]> {
       } as unknown as SalesEvent));
     }
   } catch (error) {
-    console.warn('Prisma getDeletedEvents failed:', error);
+    handlePrismaError('getDeletedEvents', error);
   }
   const list = MemoryDb.events || [];
   return list.filter(e => e.isDeleted);
@@ -118,7 +118,7 @@ export async function createEvent(evtData: Omit<SalesEvent, 'id' | 'currentReven
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbEvent = await prisma.salesEvent.upsert({
         where: { id: newEvent.id },
         update: {
@@ -195,7 +195,7 @@ export async function createEvent(evtData: Omit<SalesEvent, 'id' | 'currentReven
       } as unknown as SalesEvent;
     }
   } catch (error) {
-    console.warn('Prisma createEvent failed, saving to MemoryDb:', error);
+    handlePrismaError('createEvent', error);
   }
 
   MemoryDb.events.push(newEvent);
@@ -205,7 +205,7 @@ export async function createEvent(evtData: Omit<SalesEvent, 'id' | 'currentReven
 export async function softDeleteEventService(id: string, deletedBy = 'System User'): Promise<boolean> {
   const now = new Date();
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.salesEvent.update({
         where: { id },
         data: {
@@ -217,7 +217,7 @@ export async function softDeleteEventService(id: string, deletedBy = 'System Use
       return true;
     }
   } catch (error) {
-    console.warn('Prisma softDeleteEvent failed:', error);
+    handlePrismaError('softDeleteEventService', error);
   }
 
   const idx = MemoryDb.events.findIndex(e => e.id === id);
@@ -235,7 +235,7 @@ export async function softDeleteEventService(id: string, deletedBy = 'System Use
 
 export async function restoreEventService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.salesEvent.update({
         where: { id },
         data: {
@@ -247,7 +247,7 @@ export async function restoreEventService(id: string): Promise<boolean> {
       return true;
     }
   } catch (error) {
-    console.warn('Prisma restoreEvent failed:', error);
+    handlePrismaError('restoreEventService', error);
   }
 
   const idx = MemoryDb.events.findIndex(e => e.id === id);
@@ -265,14 +265,14 @@ export async function restoreEventService(id: string): Promise<boolean> {
 
 export async function permanentDeleteEventService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.salesEvent.delete({
         where: { id },
       });
       return true;
     }
   } catch (error) {
-    console.warn('Prisma permanentDeleteEvent failed:', error);
+    handlePrismaError('permanentDeleteEventService', error);
   }
 
   const idx = MemoryDb.events.findIndex(e => e.id === id);
@@ -285,7 +285,7 @@ export async function permanentDeleteEventService(id: string): Promise<boolean> 
 
 export async function updateEventService(id: string, updates: Partial<SalesEvent>): Promise<SalesEvent | null> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dataToUpdate: any = {};
       if (updates.name !== undefined) dataToUpdate.name = updates.name;
       if (updates.type !== undefined) dataToUpdate.type = updates.type;
@@ -347,7 +347,7 @@ export async function updateEventService(id: string, updates: Partial<SalesEvent
       } as unknown as SalesEvent;
     }
   } catch (error) {
-    console.warn('Prisma updateEventService failed:', error);
+    handlePrismaError('updateEventService', error);
   }
 
   const idx = MemoryDb.events.findIndex(e => e.id === id);
@@ -368,7 +368,7 @@ export async function getAllocatedInventory(
   const cleanEmail = userEmail ? userEmail.trim().toLowerCase() : undefined;
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       let userStallIds: string[] = [];
       if (!isAdmin && cleanEmail && eventId) {
         const matchingStalls = await prisma.eventStall.findMany({
@@ -411,13 +411,16 @@ export async function getAllocatedInventory(
         damagedQty: Number(r.damagedQty),
         returnedQty: Number(r.returnedQty),
         price: Number(r.price),
+        regularPrice: r.regularPrice !== null && r.regularPrice !== undefined ? Number(r.regularPrice) : Number(r.price),
+        stallMemberDiscount: r.stallMemberDiscount !== null && r.stallMemberDiscount !== undefined ? Number(r.stallMemberDiscount) : 0,
+        stallMemberPurchasePrice: r.stallMemberPurchasePrice !== null && r.stallMemberPurchasePrice !== undefined ? Number(r.stallMemberPurchasePrice) : Number(r.price),
         stallId: r.stallId || undefined,
         stallName: r.stallName || undefined,
         managerEmail: r.managerEmail || undefined,
       }));
     }
   } catch (error) {
-    console.warn('Prisma getAllocatedInventory failed, falling back to MemoryDb:', error);
+    handlePrismaError('getAllocatedInventory', error);
   }
 
   let list = MemoryDb.eventAllocations || [];
@@ -457,9 +460,19 @@ export async function getEventAllocations(
 
 export async function saveEventAllocation(data: EventAllocation): Promise<EventAllocation> {
   const allocId = data.id || `alloc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-  const allocData: EventAllocation = { ...data, id: allocId };
+  const regPrice = data.regularPrice !== undefined ? Number(data.regularPrice) : Number(data.price);
+  const smDiscount = data.stallMemberDiscount !== undefined ? Number(data.stallMemberDiscount) : 0;
+  const smPurPrice = data.stallMemberPurchasePrice !== undefined ? Number(data.stallMemberPurchasePrice) : (regPrice - smDiscount);
+
+  const allocData: EventAllocation = { 
+    ...data, 
+    id: allocId,
+    regularPrice: regPrice,
+    stallMemberDiscount: smDiscount,
+    stallMemberPurchasePrice: smPurPrice
+  };
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const saved = await prisma.eventAllocation.upsert({
         where: { id: allocData.id },
         update: {
@@ -468,6 +481,9 @@ export async function saveEventAllocation(data: EventAllocation): Promise<EventA
           damagedQty: Number(allocData.damagedQty || 0),
           returnedQty: Number(allocData.returnedQty || 0),
           price: Number(allocData.price),
+          regularPrice: regPrice,
+          stallMemberDiscount: smDiscount,
+          stallMemberPurchasePrice: smPurPrice,
           productName: allocData.productName,
           category: allocData.category,
           stallId: allocData.stallId,
@@ -485,6 +501,9 @@ export async function saveEventAllocation(data: EventAllocation): Promise<EventA
           damagedQty: Number(allocData.damagedQty || 0),
           returnedQty: Number(allocData.returnedQty || 0),
           price: Number(allocData.price),
+          regularPrice: regPrice,
+          stallMemberDiscount: smDiscount,
+          stallMemberPurchasePrice: smPurPrice,
           stallId: allocData.stallId,
           stallName: allocData.stallName,
           managerEmail: allocData.managerEmail,
@@ -501,6 +520,9 @@ export async function saveEventAllocation(data: EventAllocation): Promise<EventA
         damagedQty: Number(saved.damagedQty),
         returnedQty: Number(saved.returnedQty),
         price: Number(saved.price),
+        regularPrice: saved.regularPrice !== null && saved.regularPrice !== undefined ? Number(saved.regularPrice) : Number(saved.price),
+        stallMemberDiscount: saved.stallMemberDiscount !== null && saved.stallMemberDiscount !== undefined ? Number(saved.stallMemberDiscount) : 0,
+        stallMemberPurchasePrice: saved.stallMemberPurchasePrice !== null && saved.stallMemberPurchasePrice !== undefined ? Number(saved.stallMemberPurchasePrice) : Number(saved.price),
         stallId: saved.stallId || undefined,
         stallName: saved.stallName || undefined,
         managerEmail: saved.managerEmail || undefined,
@@ -514,8 +536,12 @@ export async function saveEventAllocation(data: EventAllocation): Promise<EventA
       return result;
     }
   } catch (error: any) {
-    console.error('Prisma saveEventAllocation failed:', error);
-    throw new Error(`Prisma saveEventAllocation failed: ${error?.message || String(error)}`);
+    if (isDbUnreachableError(error)) {
+      handlePrismaError('saveEventAllocation', error);
+    } else {
+      handlePrismaError('saveEventAllocation', error);
+      throw new Error(`Prisma saveEventAllocation failed: ${error?.message || String(error)}`);
+    }
   }
 
   const idx = MemoryDb.eventAllocations.findIndex(a => a.id === allocData.id);
@@ -529,14 +555,14 @@ export async function saveEventAllocation(data: EventAllocation): Promise<EventA
 
 export async function deleteEventAllocation(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.eventAllocation.delete({
         where: { id }
       });
       return true;
     }
   } catch (error) {
-    console.warn('Prisma deleteEventAllocation failed:', error);
+    handlePrismaError('deleteEventAllocation', error);
   }
 
   const idx = MemoryDb.eventAllocations.findIndex(a => a.id === id);
@@ -549,7 +575,7 @@ export async function deleteEventAllocation(id: string): Promise<boolean> {
 
 export async function getEventTransactions(eventId?: string): Promise<EventTransaction[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const records = await prisma.eventTransaction.findMany({
         where: eventId ? { eventId } : undefined,
         orderBy: { timestamp: 'desc' }
@@ -569,7 +595,7 @@ export async function getEventTransactions(eventId?: string): Promise<EventTrans
       }));
     }
   } catch (error) {
-    console.warn('Prisma getEventTransactions failed:', error);
+    handlePrismaError('getEventTransactions', error);
   }
 
   const list = MemoryDb.eventTransactions || [];
@@ -580,7 +606,7 @@ export async function createEventTransaction(data: EventTransaction): Promise<Ev
   const txId = data.id || `etx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const txData: EventTransaction = { ...data, id: txId };
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const saved = await prisma.eventTransaction.create({
         data: {
           id: txData.id,
@@ -611,8 +637,12 @@ export async function createEventTransaction(data: EventTransaction): Promise<Ev
       };
     }
   } catch (error: any) {
-    console.error('Prisma createEventTransaction failed:', error);
-    throw new Error(`Prisma createEventTransaction failed: ${error?.message || String(error)}`);
+    if (isDbUnreachableError(error)) {
+      handlePrismaError('createEventTransaction', error);
+    } else {
+      handlePrismaError('createEventTransaction', error);
+      throw new Error(`Prisma createEventTransaction failed: ${error?.message || String(error)}`);
+    }
   }
 
   MemoryDb.eventTransactions.unshift(txData);

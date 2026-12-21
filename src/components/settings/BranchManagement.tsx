@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { Branch } from '../../types';
 import { isSuperAdmin } from '../../lib/authUtils';
@@ -28,6 +28,7 @@ export const BranchManagement: React.FC = () => {
     branches,
     currentBranch,
     setCurrentBranch,
+    refreshBranches,
     addBranch,
     updateBranch,
     deleteBranch,
@@ -40,6 +41,11 @@ export const BranchManagement: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    refreshBranches();
+  }, []);
 
   // Form states
   const [name, setName] = useState('');
@@ -109,13 +115,18 @@ export const BranchManagement: React.FC = () => {
       return;
     }
 
-    if (editingBranch) {
-      await updateBranch(editingBranch.id, branchData);
-    } else {
-      await addBranch(branchData);
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const saved = editingBranch
+        ? await updateBranch(editingBranch.id, branchData)
+        : await addBranch(branchData);
+      if (saved) {
+        setIsModalOpen(false);
+      }
+    } finally {
+      setIsSaving(false);
     }
-
-    setIsModalOpen(false);
   };
 
   const handleDelete = async (b: Branch) => {
@@ -491,9 +502,12 @@ export const BranchManagement: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-98 text-white text-xs font-bold transition-all shadow-md shadow-amber-600/20 cursor-pointer"
+                  disabled={isSaving}
+                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 active:scale-98 text-white text-xs font-bold transition-all shadow-md shadow-amber-600/20 cursor-pointer"
                 >
-                  {editingBranch ? 'Save Changes' : 'Register Branch'}
+                  {isSaving
+                    ? (editingBranch ? 'Saving...' : 'Registering...')
+                    : (editingBranch ? 'Save Changes' : 'Register Branch')}
                 </button>
               </div>
             </form>

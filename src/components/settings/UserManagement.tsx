@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { UserProfile, ModuleType } from '../../types';
 import { INITIAL_BRANCHES } from '../../data/initialData';
@@ -34,11 +34,17 @@ import {
 } from 'lucide-react';
 
 export const UserManagement: React.FC = () => {
-  const { users, addUser, updateUser, deleteUser, user: currentUser, quickNotification, branches } = useERP();
+  const { users, addUser, updateUser, deleteUser, refreshUsers, refreshBranches, user: currentUser, quickNotification, branches } = useERP();
   const isCurrentSuperAdmin = isSuperAdmin(currentUser);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    refreshUsers();
+    refreshBranches();
+  }, []);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -94,7 +100,7 @@ export const UserManagement: React.FC = () => {
     setEditingUser(u);
     setName(u.name);
     setEmail(u.email);
-    setPassword(u.password || '');
+    setPassword('');
     setRole(u.role);
     
     // Find matching branch
@@ -136,7 +142,7 @@ export const UserManagement: React.FC = () => {
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!name.trim() || !email.trim()) {
@@ -161,7 +167,8 @@ export const UserManagement: React.FC = () => {
       ? Array.from(new Set([chosenBranch.id, ...accessibleBranchIds]))
       : [chosenBranch.id];
 
-    const userData: Omit<UserProfile, 'id'> = {
+    const trimmedPassword = password.trim();
+    const userData: Partial<UserProfile> & Omit<UserProfile, 'id' | 'password'> = {
       name: name.trim(),
       email: email.trim().toLowerCase(),
       role,
@@ -171,43 +178,42 @@ export const UserManagement: React.FC = () => {
       shift,
       isActive,
       permissions: selectedPermissions,
-      password: password.trim(),
-      avatar: editingUser?.avatar || `https://images.unsplash.com/photo-${1500000000000 + Math.floor(Math.random() * 900000)}?w=150&auto=format&fit=crop&q=80`
+      avatar: editingUser?.avatar || `https://images.unsplash.com/photo-${1500000000000 + Math.floor(Math.random() * 900000)}?w=150&auto=format&fit=crop&q=80`,
+      ...(trimmedPassword ? { password: trimmedPassword } : {})
     };
 
-    if (editingUser) {
-      updateUser(editingUser.id, userData);
-      quickNotification('User Updated', `Staff profile for "${name}" (Role: ${role}) successfully saved.`, 'success');
-    } else {
-      addUser(userData);
-      quickNotification('User Registered', `New staff account created for "${name}" assigned to ${chosenBranch.name}.`, 'success');
-    }
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const saved = editingUser
+        ? await updateUser(editingUser.id, userData)
+        : await addUser(userData as Omit<UserProfile, 'id'>);
 
-    setIsModalOpen(false);
+      if (saved) {
+        setIsModalOpen(false);
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleToggleActiveStatus = (u: UserProfile) => {
+  const handleToggleActiveStatus = async (u: UserProfile) => {
     if (u.id === currentUser.id) {
       quickNotification('Action Blocked', 'You cannot deactivate your own active session.', 'alert');
       return;
     }
     const nextStatus = !u.isActive;
-    updateUser(u.id, { isActive: nextStatus });
-    quickNotification(
-      nextStatus ? 'Profile Enabled' : 'Profile Disabled',
-      `Account for "${u.name}" has been ${nextStatus ? 'activated (can now log in)' : 'deactivated (login access blocked)'}.`,
-      nextStatus ? 'success' : 'warning'
-    );
+    await updateUser(u.id, { isActive: nextStatus });
   };
 
-  const handleDeleteUser = (id: string, userName: string) => {
+  const handleDeleteUser = async (id: string, userName: string) => {
     if (id === currentUser.id) {
       quickNotification('Action Blocked', 'You cannot delete your own active admin session.', 'alert');
       return;
     }
 
     if (window.confirm(`Are you sure you want to move the user profile for "${userName}" to the Recycle Bin? (You can restore it anytime from the Recycle Bin)`)) {
-      deleteUser(id);
+      await deleteUser(id);
     }
   };
 
@@ -904,11 +910,14 @@ export const UserManagement: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={handleSubmit}
-                className="px-4 py-2 bg-[#D97706] hover:bg-amber-600 active:scale-[0.98] transition-all text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-4 py-2 bg-[#D97706] hover:bg-amber-600 disabled:opacity-50 active:scale-[0.98] transition-all text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Check className="w-4 h-4" />
-                {editingUser ? 'Save Updates' : 'Create Staff Profile'}
+                {isSaving
+                  ? (editingUser ? 'Saving...' : 'Creating...')
+                  : (editingUser ? 'Save Updates' : 'Create Staff Profile')}
               </button>
             </div>
           </div>

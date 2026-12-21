@@ -1039,4 +1039,274 @@ export function exportGrnToPdf(note: MaterialInwardNote) {
   doc.save(cleanFilename);
 }
 
+export interface DiscountLedgerExportEntry {
+  id: string;
+  memberId: string;
+  memberName: string;
+  memberEmail: string;
+  memberContact?: string;
+  eventId: string;
+  eventName: string;
+  stallId?: string;
+  stallName?: string;
+  sku: string;
+  productName: string;
+  allocatedQty: number;
+  returnedQty?: number;
+  regularPrice: number;
+  discountPerUnit: number;
+  discountedPurchasePrice: number;
+  totalOriginalValue: number;
+  totalDiscountGiven: number;
+  totalDiscountedValue: number;
+  allocatedBy: string;
+  allocationDate: string;
+  isCancelled?: boolean;
+}
+
+/**
+ * Export Stall Member Discount Ledger to Excel (.xlsx)
+ */
+export function exportDiscountLedgerToExcel(entries: DiscountLedgerExportEntry[], reportTitle = 'Stall Member Discount Ledger Report') {
+  const wb = XLSX.utils.book_new();
+
+  const data: (string | number)[][] = [
+    ['ISKCON RETAIL ERP - ' + reportTitle.toUpperCase()],
+    [`Generated: ${new Date().toLocaleString('en-IN')}`],
+    [],
+    [
+      'Member ID', 'Member Name', 'Contact', 'Email', 'Event Name', 'Stall Name', 
+      'SKU', 'Product Name', 'Qty', 'Regular Price (₹)', 'Discount/Unit (₹)', 
+      'Member Price (₹)', 'Original Value (₹)', 'Total Discount (₹)', 'Discounted Value (₹)', 
+      'Allocation Date', 'Allocated By'
+    ],
+    ...entries.map(e => [
+      e.memberId,
+      e.memberName,
+      e.memberContact || 'N/A',
+      e.memberEmail,
+      e.eventName,
+      e.stallName || 'Main Stall',
+      e.sku,
+      e.productName,
+      e.allocatedQty,
+      e.regularPrice,
+      e.discountPerUnit,
+      e.discountedPurchasePrice,
+      e.totalOriginalValue,
+      e.totalDiscountGiven,
+      e.totalDiscountedValue,
+      new Date(e.allocationDate).toLocaleDateString('en-IN'),
+      e.allocatedBy
+    ]),
+    [],
+    [
+      'TOTALS', '', '', '', '', '', '', '',
+      entries.reduce((acc, curr) => acc + (curr.allocatedQty || 0), 0),
+      '', '', '',
+      entries.reduce((acc, curr) => acc + (curr.totalOriginalValue || 0), 0),
+      entries.reduce((acc, curr) => acc + (curr.totalDiscountGiven || 0), 0),
+      entries.reduce((acc, curr) => acc + (curr.totalDiscountedValue || 0), 0),
+      '', ''
+    ]
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws['!cols'] = [
+    { wch: 14 }, { wch: 22 }, { wch: 16 }, { wch: 28 }, { wch: 24 }, { wch: 20 },
+    { wch: 16 }, { wch: 35 }, { wch: 10 }, { wch: 16 }, { wch: 16 },
+    { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 16 }, { wch: 18 }
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Discount Ledger');
+
+  const cleanFilename = `${reportTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, cleanFilename);
+}
+
+/**
+ * Export Stall Member Discount Ledger to Styled PDF Document
+ */
+export function exportDiscountLedgerToPdf(entries: DiscountLedgerExportEntry[], reportTitle = 'Stall Member Discount Ledger Report') {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  const darkSlate = [15, 23, 42];
+
+  // Header Banner
+  doc.setFillColor(darkSlate[0], darkSlate[1], darkSlate[2]);
+  doc.rect(0, 0, 297, 24, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(13);
+  doc.setFont('helvetica', 'bold');
+  doc.text('ISKCON RETAIL ERP — STALL MEMBER DISCOUNT LEDGER & HISTORICAL TRACKING', 14, 11);
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(245, 158, 11);
+  doc.text(reportTitle.toUpperCase(), 14, 18);
+
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  doc.text(`Generated: ${new Date().toLocaleString('en-IN')}`, 220, 18);
+
+  const totalOriginal = entries.reduce((a, c) => a + (c.totalOriginalValue || 0), 0);
+  const totalDiscount = entries.reduce((a, c) => a + (c.totalDiscountGiven || 0), 0);
+  const totalNet = entries.reduce((a, c) => a + (c.totalDiscountedValue || 0), 0);
+  const totalQty = entries.reduce((a, c) => a + (c.allocatedQty || 0), 0);
+  const uniqueMembers = new Set(entries.map(e => e.memberId)).size;
+  const uniqueEvents = new Set(entries.map(e => e.eventId)).size;
+
+  // KPI Summary Boxes
+  const boxWidth = 43;
+  const kpis = [
+    { label: 'TOTAL DISCOUNT GIVEN', value: `₹ ${totalDiscount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`, color: [16, 185, 129] },
+    { label: 'ORIGINAL VALUE', value: `₹ ${totalOriginal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`, color: [99, 102, 241] },
+    { label: 'DISCOUNTED VALUE', value: `₹ ${totalNet.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`, color: [217, 119, 6] },
+    { label: 'MEMBERS BENEFITED', value: `${uniqueMembers} Members`, color: [139, 92, 246] },
+    { label: 'EVENTS COUNT', value: `${uniqueEvents} Events`, color: [14, 165, 233] },
+    { label: 'PRODUCTS ALLOCATED', value: `${totalQty} Units`, color: [236, 72, 153] }
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const startX = 14 + idx * (boxWidth + 2);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(startX, 28, boxWidth, 15, 2, 2, 'FD');
+
+    doc.setFontSize(6.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(100, 116, 139);
+    doc.text(kpi.label, startX + 3, 33);
+
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(kpi.color[0], kpi.color[1], kpi.color[2]);
+    doc.text(kpi.value, startX + 3, 39);
+  });
+
+  // Table Rows
+  const tableRows = entries.map(e => [
+    e.memberName,
+    e.eventName.slice(0, 20),
+    e.sku,
+    e.productName.slice(0, 26),
+    e.allocatedQty.toString(),
+    `₹ ${e.regularPrice}`,
+    `₹ ${e.discountPerUnit}`,
+    `₹ ${e.discountedPurchasePrice}`,
+    `₹ ${e.totalOriginalValue.toLocaleString('en-IN')}`,
+    `₹ ${e.totalDiscountGiven.toLocaleString('en-IN')}`,
+    `₹ ${e.totalDiscountedValue.toLocaleString('en-IN')}`
+  ]);
+
+  // Totals Row
+  tableRows.push([
+    'TOTALS',
+    '',
+    '',
+    '',
+    totalQty.toString(),
+    '',
+    '',
+    '',
+    `₹ ${totalOriginal.toLocaleString('en-IN')}`,
+    `₹ ${totalDiscount.toLocaleString('en-IN')}`,
+    `₹ ${totalNet.toLocaleString('en-IN')}`
+  ]);
+
+  autoTable(doc, {
+    startY: 47,
+    head: [['Member Name', 'Event', 'SKU', 'Product Name', 'Qty', 'Reg. Price', 'Disc/Unit', 'Member Price', 'Original Value', 'Total Discount', 'Member Value']],
+    body: tableRows,
+    theme: 'grid',
+    styles: {
+      fontSize: 7.5,
+      cellPadding: 2,
+      textColor: [30, 41, 59]
+    },
+    headStyles: {
+      fillColor: [30, 41, 59],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold'
+    },
+    columnStyles: {
+      0: { cellWidth: 32, fontStyle: 'bold' },
+      1: { cellWidth: 30 },
+      2: { cellWidth: 20, fontStyle: 'bold' },
+      3: { cellWidth: 48 },
+      4: { cellWidth: 12, halign: 'center' },
+      5: { cellWidth: 18, halign: 'right' },
+      6: { cellWidth: 18, halign: 'right', fontStyle: 'bold', textColor: [180, 83, 9] },
+      7: { cellWidth: 18, halign: 'right' },
+      8: { cellWidth: 22, halign: 'right' },
+      9: { cellWidth: 22, halign: 'right', fontStyle: 'bold', textColor: [16, 185, 129] },
+      10: { cellWidth: 24, halign: 'right', fontStyle: 'bold' }
+    }
+  });
+
+  const cleanFilename = `${reportTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`;
+  doc.save(cleanFilename);
+}
+
+/**
+ * Export Stall Member Discount Ledger to CSV format
+ */
+export function exportDiscountLedgerToCsv(entries: DiscountLedgerExportEntry[], reportTitle = 'Stall Member Discount Ledger Report') {
+  const rows = [
+    [`--- ISKCON RETAIL ERP - ${reportTitle.toUpperCase()} ---`],
+    [`Generated Timestamp: ${new Date().toLocaleString('en-IN')}`],
+    [],
+    [
+      'Member ID', 'Member Name', 'Contact Number', 'Member Email', 'Event Name', 'Stall Name',
+      'SKU', 'Product Name', 'Allocated Qty', 'Regular Price (INR)', 'Discount Per Unit (INR)',
+      'Member Purchase Price (INR)', 'Total Original Value (INR)', 'Total Discount Given (INR)',
+      'Total Discounted Value (INR)', 'Allocation Date', 'Allocated By'
+    ],
+    ...entries.map(e => [
+      e.memberId,
+      `"${e.memberName.replace(/"/g, '""')}"`,
+      e.memberContact || '',
+      e.memberEmail,
+      `"${e.eventName.replace(/"/g, '""')}"`,
+      `"${e.stallName || 'Main Stall'}"`,
+      e.sku,
+      `"${e.productName.replace(/"/g, '""')}"`,
+      e.allocatedQty,
+      e.regularPrice,
+      e.discountPerUnit,
+      e.discountedPurchasePrice,
+      e.totalOriginalValue,
+      e.totalDiscountGiven,
+      e.totalDiscountedValue,
+      e.allocationDate,
+      `"${e.allocatedBy}"`
+    ]),
+    [],
+    [
+      'TOTALS', '', '', '', '', '', '', '',
+      entries.reduce((a, c) => a + (c.allocatedQty || 0), 0),
+      '', '', '',
+      entries.reduce((a, c) => a + (c.totalOriginalValue || 0), 0),
+      entries.reduce((a, c) => a + (c.totalDiscountGiven || 0), 0),
+      entries.reduce((a, c) => a + (c.totalDiscountedValue || 0), 0),
+      '', ''
+    ]
+  ];
+
+  const csvContent = '\uFEFF' + rows.map(e => e.join(',')).join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `${reportTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 

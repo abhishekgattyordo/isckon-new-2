@@ -1,5 +1,5 @@
 import { CategoryItem } from '../../types';
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 
 export const DEFAULT_CATEGORIES: CategoryItem[] = [
@@ -23,10 +23,10 @@ if (!MemoryDb.categories || MemoryDb.categories.length === 0) {
 
 export async function getCategories(): Promise<CategoryItem[]> {
   try {
-    if (process.env.DATABASE_URL && (prisma as any)?.category) {
+    if (canUseDatabase() && (prisma as any)?.category) {
       const dbCats = await (prisma as any).category.findMany({
         orderBy: { name: 'asc' }
-      }).catch(() => null);
+      });
 
       if (dbCats && dbCats.length > 0) {
         return dbCats.map((c: any) => ({
@@ -40,7 +40,7 @@ export async function getCategories(): Promise<CategoryItem[]> {
       }
     }
   } catch (error) {
-    console.warn('Prisma getCategories failed, using memory store:', error);
+    handlePrismaError('getCategories', error);
   }
 
   return MemoryDb.categories && MemoryDb.categories.length > 0 ? MemoryDb.categories : DEFAULT_CATEGORIES;
@@ -67,7 +67,7 @@ export async function createCategory(data: Partial<CategoryItem>): Promise<Categ
   };
 
   try {
-    if (process.env.DATABASE_URL && (prisma as any)?.category) {
+    if (canUseDatabase() && (prisma as any)?.category) {
       const created = await (prisma as any).category.create({
         data: {
           id: newCat.id,
@@ -76,14 +76,14 @@ export async function createCategory(data: Partial<CategoryItem>): Promise<Categ
           branchId: newCat.branchId || null,
           branchName: newCat.branchName || null
         }
-      }).catch(() => null);
+      });
 
       if (created) {
         newCat.id = created.id;
       }
     }
   } catch (error) {
-    console.warn('Prisma createCategory failed, saved to memory store:', error);
+    handlePrismaError('createCategory', error);
   }
 
   if (!MemoryDb.categories) {

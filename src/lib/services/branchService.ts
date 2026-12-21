@@ -1,106 +1,185 @@
 import { Branch } from '../../types';
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, isDbUnreachableError, markDbUnreachable } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { INITIAL_BRANCHES } from '../../data/initialData';
 
-// Initialize in-memory branches
-if (MemoryDb.branches.length === 0) {
-  MemoryDb.branches = [...INITIAL_BRANCHES];
+function ensureMemoryBranchesSeeded() {
+  if (MemoryDb.branches.length === 0) {
+    MemoryDb.branches = [...INITIAL_BRANCHES];
+  }
+}
+
+let branchSchemaChecked = false;
+
+async function ensureBranchSchema() {
+  if (!canUseDatabase() || branchSchemaChecked) return;
+  try {
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS branches (
+        id VARCHAR(64) PRIMARY KEY,
+        code VARCHAR(64) UNIQUE NOT NULL,
+        name VARCHAR(255) NOT NULL,
+        location VARCHAR(255) NOT NULL,
+        city VARCHAR(128) NOT NULL,
+        state VARCHAR(128) NOT NULL,
+        phone VARCHAR(64),
+        email VARCHAR(255),
+        is_main BOOLEAN DEFAULT FALSE,
+        status VARCHAR(32) DEFAULT 'active',
+        manager_name VARCHAR(255),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await prisma.$executeRawUnsafe('ALTER TABLE branches ADD COLUMN IF NOT EXISTS is_main BOOLEAN DEFAULT FALSE').catch(() => {});
+    await prisma.$executeRawUnsafe("ALTER TABLE branches ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'active'").catch(() => {});
+    await prisma.$executeRawUnsafe('ALTER TABLE branches ADD COLUMN IF NOT EXISTS manager_name VARCHAR(255)').catch(() => {});
+    branchSchemaChecked = true;
+  } catch (err) {
+    if (isDbUnreachableError(err)) {
+      throw err;
+    }
+    branchSchemaChecked = true;
+  }
+}
+
+function mapPrismaBranch(b: any): Branch {
+  const status: 'active' | 'inactive' = b.status === 'inactive' ? 'inactive' : 'active';
+  return {
+    id: b.id,
+    code: b.code,
+    name: b.name,
+    location: b.location,
+    city: b.city,
+    state: b.state,
+    phone: b.phone || undefined,
+    email: b.email || undefined,
+    isMain: Boolean(b.isMain),
+    status,
+    isActive: status !== 'inactive',
+    managerName: b.managerName || undefined
+  };
 }
 
 export async function getBranches(): Promise<Branch[]> {
-  try {
-    if (process.env.DATABASE_URL) {
-      const dbBranches = await (prisma as any).branch.findMany({
-        orderBy: { code: 'asc' }
+  if (canUseDatabase()) {
+    try {
+      await ensureBranchSchema();
+
+      const dbBranches = await prisma.branch.findMany({
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }, { code: 'asc' }]
       });
-      if (dbBranches && dbBranches.length > 0) {
-        return dbBranches.map((b: any) => ({
-          id: b.id,
-          code: b.code,
-          name: b.name,
-          location: b.location,
-          city: b.city,
-          state: b.state,
-          phone: b.phone || undefined,
-          email: b.email || undefined,
-          isMain: Boolean(b.isMain),
-          isActive: b.status !== 'inactive' && b.isActive !== false,
-          status: b.status || 'active',
-          managerName: b.managerName || undefined
-        }));
+
+      if (dbBranches.length > 0) {
+        const mapped = dbBranches.map(mapPrismaBranch);
+        MemoryDb.branches = mapped;
+        return mapped;
       }
 
-      // Auto-seed if empty
-      for (const b of INITIAL_BRANCHES) {
-        try {
-          await (prisma as any).branch.upsert({
-            where: { id: b.id },
-            update: {},
-            create: {
-              id: b.id,
-              code: b.code,
-              name: b.name,
-              location: b.location,
-              city: b.city,
-              state: b.state,
-              phone: b.phone || null,
-              email: b.email || null,
-              isMain: Boolean(b.isMain),
-              status: b.status || (b.isActive !== false ? 'active' : 'inactive')
-            }
-          });
-        } catch (e) {}
+      // Seed INITIAL_BRANCHES strictly when the branches table is completely empty (0 rows)
+      const count = await prisma.branch.count();
+      if (count === 0) {
+        for (const b of INITIAL_BRANCHES) {
+          try {
+            await prisma.branch.upsert({
+              where: { id: b.id },
+              update: {},
+              create: {
+                id: b.id,
+                code: b.code,
+                name: b.name,
+                location: b.location,
+                city: b.city,
+                state: b.state,
+                phone: b.phone || null,
+                email: b.email || null,
+                isMain: Boolean(b.isMain),
+                status: b.status || (b.isActive === false ? 'inactive' : 'active'),
+                managerName: b.managerName || null
+              }
+            });
+          } catch (e) {
+            console.warn(`Seed branch ${b.id} skipped:`, e);
+          }
+        }
+
+        const seeded = await prisma.branch.findMany({
+          orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }, { code: 'asc' }]
+        });
+        const mapped = seeded.map(mapPrismaBranch);
+        MemoryDb.branches = mapped;
+        return mapped;
       }
-      return [...INITIAL_BRANCHES];
+
+      return [];
+    } catch (error) {
+      if (isDbUnreachableError(error)) {
+        markDbUnreachable();
+        console.warn('Database unreachable for getBranches, using MemoryDb fallback.');
+      } else {
+        throw error;
+      }
     }
-  } catch (error) {
-    console.warn('Prisma getBranches failed, falling back to memory store:', error);
   }
 
+  ensureMemoryBranchesSeeded();
   return [...MemoryDb.branches];
 }
 
 export async function getBranchById(id: string): Promise<Branch | null> {
-  try {
-    if (process.env.DATABASE_URL) {
-      const b = await (prisma as any).branch.findUnique({
-        where: { id }
-      });
-      if (b) {
-        return {
-          id: b.id,
-          code: b.code,
-          name: b.name,
-          location: b.location,
-          city: b.city,
-          state: b.state,
-          phone: b.phone || undefined,
-          email: b.email || undefined,
-          isMain: Boolean(b.isMain),
-          isActive: b.isActive !== false
-        };
+  if (canUseDatabase()) {
+    try {
+      await ensureBranchSchema();
+      const b = await prisma.branch.findUnique({ where: { id } });
+      return b ? mapPrismaBranch(b) : null;
+    } catch (error) {
+      if (isDbUnreachableError(error)) {
+        markDbUnreachable();
+      } else {
+        throw error;
       }
     }
-  } catch (error) {
-    console.warn('Prisma getBranchById failed:', error);
   }
 
+  ensureMemoryBranchesSeeded();
   const found = MemoryDb.branches.find(b => b.id === id);
   return found ? { ...found } : null;
 }
 
 export async function createBranch(branchData: Omit<Branch, 'id'> & { id?: string }): Promise<Branch> {
+  const normalizedCode = branchData.code.trim().toUpperCase();
+  const normalizedStatus: 'active' | 'inactive' =
+    branchData.status === 'inactive' || branchData.isActive === false ? 'inactive' : 'active';
+
   const newBranch: Branch = {
     ...branchData,
     id: branchData.id || `branch-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-    isActive: branchData.isActive !== false,
-    isMain: Boolean(branchData.isMain)
+    code: normalizedCode,
+    name: branchData.name.trim(),
+    location: (branchData.location || branchData.city).trim(),
+    city: branchData.city.trim(),
+    state: (branchData.state || branchData.city).trim(),
+    phone: branchData.phone?.trim() || undefined,
+    email: branchData.email?.trim() || undefined,
+    managerName: branchData.managerName?.trim() || undefined,
+    isMain: Boolean(branchData.isMain),
+    status: normalizedStatus,
+    isActive: normalizedStatus !== 'inactive'
   };
 
-  try {
-    if (process.env.DATABASE_URL) {
-      const created = await (prisma as any).branch.create({
+  if (canUseDatabase()) {
+    try {
+      await ensureBranchSchema();
+
+      const existingByCode = await prisma.branch.findFirst({
+        where: { code: { equals: normalizedCode, mode: 'insensitive' } }
+      });
+      if (existingByCode) {
+        const err: any = new Error(`A branch with code "${normalizedCode}" already exists.`);
+        err.status = 409;
+        throw err;
+      }
+
+      const created = await prisma.branch.create({
         data: {
           id: newBranch.id,
           code: newBranch.code,
@@ -110,83 +189,157 @@ export async function createBranch(branchData: Omit<Branch, 'id'> & { id?: strin
           state: newBranch.state,
           phone: newBranch.phone || null,
           email: newBranch.email || null,
-          isMain: newBranch.isMain,
-          isActive: newBranch.isActive
+          isMain: Boolean(newBranch.isMain),
+          status: normalizedStatus,
+          managerName: newBranch.managerName || null
         }
       });
-      return {
-        id: created.id,
-        code: created.code,
-        name: created.name,
-        location: created.location,
-        city: created.city,
-        state: created.state,
-        phone: created.phone || undefined,
-        email: created.email || undefined,
-        isMain: Boolean(created.isMain),
-        isActive: created.isActive !== false
-      };
+
+      const mapped = mapPrismaBranch(created);
+      MemoryDb.branches = [...MemoryDb.branches.filter(b => b.id !== mapped.id), mapped];
+      return mapped;
+    } catch (error) {
+      if (isDbUnreachableError(error)) {
+        markDbUnreachable();
+        console.warn('Database unreachable for createBranch, using MemoryDb fallback.');
+      } else {
+        throw error;
+      }
     }
-  } catch (error) {
-    console.warn('Prisma createBranch failed, falling back to memory store:', error);
   }
 
-  MemoryDb.branches.unshift(newBranch);
+  ensureMemoryBranchesSeeded();
+  const dup = MemoryDb.branches.find(b => b.code.trim().toUpperCase() === normalizedCode);
+  if (dup) {
+    const err: any = new Error(`A branch with code "${normalizedCode}" already exists.`);
+    err.status = 409;
+    throw err;
+  }
+
+  MemoryDb.branches = [...MemoryDb.branches, newBranch];
   return newBranch;
 }
 
 export async function updateBranch(id: string, updates: Partial<Branch>): Promise<Branch | null> {
-  try {
-    if (process.env.DATABASE_URL) {
-      const updated = await (prisma as any).branch.update({
+  const normalizedStatus: 'active' | 'inactive' | undefined =
+    updates.status === 'inactive' || updates.isActive === false
+      ? 'inactive'
+      : updates.status === 'active' || updates.isActive === true
+      ? 'active'
+      : undefined;
+
+  if (canUseDatabase()) {
+    try {
+      await ensureBranchSchema();
+
+      const existing = await prisma.branch.findUnique({ where: { id } });
+      if (!existing) {
+        return null;
+      }
+
+      const nextCode = updates.code !== undefined ? updates.code.trim().toUpperCase() : undefined;
+      if (nextCode && nextCode !== existing.code.toUpperCase()) {
+        const duplicate = await prisma.branch.findFirst({
+          where: {
+            code: { equals: nextCode, mode: 'insensitive' },
+            id: { not: id }
+          }
+        });
+        if (duplicate) {
+          const err: any = new Error(`Another branch already uses code "${nextCode}".`);
+          err.status = 409;
+          throw err;
+        }
+      }
+
+      const updated = await prisma.branch.update({
         where: { id },
         data: {
-          ...(updates.code && { code: updates.code }),
-          ...(updates.name && { name: updates.name }),
-          ...(updates.location && { location: updates.location }),
-          ...(updates.city && { city: updates.city }),
-          ...(updates.state && { state: updates.state }),
-          ...(updates.phone !== undefined && { phone: updates.phone }),
-          ...(updates.email !== undefined && { email: updates.email }),
-          ...(updates.isMain !== undefined && { isMain: updates.isMain }),
-          ...(updates.isActive !== undefined && { isActive: updates.isActive })
+          ...(nextCode !== undefined && { code: nextCode }),
+          ...(updates.name !== undefined && { name: updates.name.trim() }),
+          ...(updates.location !== undefined && { location: updates.location.trim() }),
+          ...(updates.city !== undefined && { city: updates.city.trim() }),
+          ...(updates.state !== undefined && { state: updates.state.trim() }),
+          ...(updates.phone !== undefined && { phone: updates.phone?.trim() || null }),
+          ...(updates.email !== undefined && { email: updates.email?.trim() || null }),
+          ...(updates.isMain !== undefined && { isMain: Boolean(updates.isMain) }),
+          ...(normalizedStatus !== undefined && { status: normalizedStatus }),
+          ...(updates.managerName !== undefined && { managerName: updates.managerName?.trim() || null })
         }
       });
-      return {
-        id: updated.id,
-        code: updated.code,
-        name: updated.name,
-        location: updated.location,
-        city: updated.city,
-        state: updated.state,
-        phone: updated.phone || undefined,
-        email: updated.email || undefined,
-        isMain: Boolean(updated.isMain),
-        isActive: updated.isActive !== false
-      };
+
+      const mapped = mapPrismaBranch(updated);
+      MemoryDb.branches = MemoryDb.branches.map(b => (b.id === id ? mapped : b));
+      return mapped;
+    } catch (error) {
+      if (isDbUnreachableError(error)) {
+        markDbUnreachable();
+        console.warn('Database unreachable for updateBranch, using MemoryDb fallback.');
+      } else {
+        throw error;
+      }
     }
-  } catch (error) {
-    console.warn('Prisma updateBranch failed, updating in memory store:', error);
   }
 
+  ensureMemoryBranchesSeeded();
   const idx = MemoryDb.branches.findIndex(b => b.id === id);
-  if (idx !== -1) {
-    MemoryDb.branches[idx] = { ...MemoryDb.branches[idx], ...updates };
-    return MemoryDb.branches[idx];
+  if (idx === -1) return null;
+
+  const nextCode = updates.code !== undefined ? updates.code.trim().toUpperCase() : MemoryDb.branches[idx].code;
+  const dup = MemoryDb.branches.find(b => b.id !== id && b.code.trim().toUpperCase() === nextCode);
+  if (dup) {
+    const err: any = new Error(`Another branch already uses code "${nextCode}".`);
+    err.status = 409;
+    throw err;
   }
-  return null;
+
+  const mergedStatus = normalizedStatus || MemoryDb.branches[idx].status || 'active';
+  const updatedMem: Branch = {
+    ...MemoryDb.branches[idx],
+    ...updates,
+    code: nextCode,
+    status: mergedStatus,
+    isActive: mergedStatus !== 'inactive'
+  };
+  MemoryDb.branches[idx] = updatedMem;
+  return updatedMem;
 }
 
 export async function deleteBranch(id: string): Promise<boolean> {
-  try {
-    if (process.env.DATABASE_URL) {
-      await (prisma as any).branch.delete({
-        where: { id }
-      });
+  if (canUseDatabase()) {
+    try {
+      await ensureBranchSchema();
+
+      const total = await prisma.branch.count();
+      if (total <= 1) {
+        const err: any = new Error('Cannot delete the only remaining branch.');
+        err.status = 400;
+        throw err;
+      }
+
+      const existing = await prisma.branch.findUnique({ where: { id } });
+      if (!existing) {
+        return false;
+      }
+
+      await prisma.branch.delete({ where: { id } });
+      MemoryDb.branches = MemoryDb.branches.filter(b => b.id !== id);
       return true;
+    } catch (error) {
+      if (isDbUnreachableError(error)) {
+        markDbUnreachable();
+        console.warn('Database unreachable for deleteBranch, using MemoryDb fallback.');
+      } else {
+        throw error;
+      }
     }
-  } catch (error) {
-    console.warn('Prisma deleteBranch failed:', error);
+  }
+
+  ensureMemoryBranchesSeeded();
+  if (MemoryDb.branches.length <= 1) {
+    const err: any = new Error('Cannot delete the only remaining branch.');
+    err.status = 400;
+    throw err;
   }
 
   const initialLen = MemoryDb.branches.length;

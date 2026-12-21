@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { POSOrder } from '../../types';
 import { INITIAL_ORDERS } from '../../data/initialData';
@@ -9,7 +9,7 @@ if (!MemoryDb.orders || MemoryDb.orders.length === 0) {
 
 export async function getOrders(branchId?: string): Promise<POSOrder[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const whereClause: any = {};
       if (branchId && branchId !== '*') {
         whereClause.OR = [
@@ -54,7 +54,7 @@ export async function getOrders(branchId?: string): Promise<POSOrder[]> {
       } as unknown as POSOrder));
     }
   } catch (error) {
-    console.warn('Prisma getOrders failed, falling back to MemoryDb:', error);
+    handlePrismaError('getOrders', error);
   }
   let list = MemoryDb.orders || [];
   if (branchId && branchId !== '*') {
@@ -79,7 +79,7 @@ export async function createOrder(orderData: any): Promise<POSOrder> {
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbOrder = await prisma.$transaction(async (tx) => {
         // Validate stock before selling
         if (newOrder.items && Array.isArray(newOrder.items)) {
@@ -196,7 +196,7 @@ export async function createOrder(orderData: any): Promise<POSOrder> {
       } as unknown as POSOrder;
     }
   } catch (error) {
-    console.warn('Prisma createOrder failed or rolled back, saving to MemoryDb:', error);
+    handlePrismaError('createOrder', error);
   }
 
   // Fallback to MemoryDb

@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { SystemSettings } from '../../types';
 
@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
 
 export async function getSettings(): Promise<SystemSettings> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbSetting = await prisma.systemSetting.findFirst();
       if (dbSetting) {
         return {
@@ -33,7 +33,7 @@ export async function getSettings(): Promise<SystemSettings> {
       }
     }
   } catch (error) {
-    console.warn('Prisma getSettings failed, falling back to MemoryDb settings:', error);
+    handlePrismaError('getSettings', error);
   }
   return MemoryDb.settings || DEFAULT_SETTINGS;
 }
@@ -46,7 +46,7 @@ export async function updateSettings(settingsData: Partial<SystemSettings>): Pro
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.systemSetting.upsert({
         where: { id: 'settings' },
         update: {
@@ -76,7 +76,7 @@ export async function updateSettings(settingsData: Partial<SystemSettings>): Pro
       return updated;
     }
   } catch (error) {
-    console.warn('Prisma updateSettings failed, saving to MemoryDb:', error);
+    handlePrismaError('updateSettings', error);
   }
 
   MemoryDb.settings = updated;

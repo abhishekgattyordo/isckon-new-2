@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '@/lib/prisma';
 import { MemoryDb } from '@/lib/dbStore';
 import { Product, POSOrder } from '@/types';
 
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   console.log(`\n=================== [BARCODE LOOKUP BACKEND START] ===================`);
   console.log(`[BARCODE LOOKUP API] Input: "${rawCode}" -> Cleaned: "${cleanInput}" (Type Filter: ${typeParam || 'None'})`);
 
-  const dbConnected = !!process.env.DATABASE_URL;
+  const dbConnected = canUseDatabase();
   console.log(`[BARCODE LOOKUP API] PostgreSQL Database Connected: ${dbConnected}`);
 
   try {
@@ -165,7 +165,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Product or invoice not found', dbConnected: true });
     }
   } catch (err: any) {
-    console.error(`[BARCODE LOOKUP API] Database query failed:`, err);
+    handlePrismaError('GET /api/products/lookup', err);
   }
 
   // Fallback to MemoryDb / Mock Data lookup ONLY if database is NOT connected

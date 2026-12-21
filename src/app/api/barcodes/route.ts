@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '@/lib/prisma';
 import { MemoryDb } from '@/lib/dbStore';
 import { INITIAL_BARCODES } from '@/data/initialData';
 
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
     const branchId = url.searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
     const sku = url.searchParams.get('sku') || undefined;
 
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       try {
         const whereClause: any = {};
         if (sku) {
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
           });
         }
       } catch (e) {
-        console.warn('Prisma barcode query failed, falling back to MemoryDb:', e);
+        handlePrismaError('GET /api/barcodes', e);
       }
     }
 
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       barcodes: records,
-      dbConnected: !!process.env.DATABASE_URL
+      dbConnected: canUseDatabase()
     });
   } catch (error: any) {
     return NextResponse.json({
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
         sellingPrice: r.sellingPrice !== undefined ? Number(r.sellingPrice) : null,
       };
 
-      if (process.env.DATABASE_URL) {
+      if (canUseDatabase()) {
         try {
           const upserted = await prisma.barcodeRecord.upsert({
             where: { id: recordItem.id },
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
             }).catch(() => {});
           }
         } catch (dbErr) {
-          console.warn('Prisma barcodeRecord save error:', dbErr);
+          handlePrismaError('POST /api/barcodes', dbErr);
         }
       }
 

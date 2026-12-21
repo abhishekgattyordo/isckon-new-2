@@ -139,11 +139,11 @@ export const SupplierManagement: React.FC = () => {
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
-        sup.name.toLowerCase().includes(q) ||
-        sup.code.toLowerCase().includes(q) ||
-        sup.contactPerson.toLowerCase().includes(q) ||
-        sup.phone.toLowerCase().includes(q) ||
-        sup.email.toLowerCase().includes(q) ||
+        (sup.name || '').toLowerCase().includes(q) ||
+        (sup.code || '').toLowerCase().includes(q) ||
+        (sup.contactPerson || '').toLowerCase().includes(q) ||
+        (sup.phone || '').toLowerCase().includes(q) ||
+        (sup.email || '').toLowerCase().includes(q) ||
         (sup.gstin && sup.gstin.toLowerCase().includes(q));
 
       const matchesCat = categoryFilter === 'all' || sup.category === categoryFilter;

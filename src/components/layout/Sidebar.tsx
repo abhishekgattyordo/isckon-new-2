@@ -76,6 +76,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'Promotions & Analytics',
     items: [
       { id: 'events', label: 'Sales Events & Stalls', icon: Flame, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
+      { id: 'discount_ledger' as any, label: 'Stall Member Ledger', icon: Tags, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
       { id: 'reports', label: 'Reports & Analytics', icon: BarChart3, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
       { id: 'audit' as any, label: 'Audit Trail & Logs', icon: ShieldCheck, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' }
     ]

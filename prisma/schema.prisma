@@ -30,8 +30,12 @@ model Product {
   sku           String    @unique
   name          String
   category      String
+  subcategory   String?
+  unit          String?   @default("PCS")
   price         Float
   cost          Float
+  taxRate       Float?    @default(5) @map("tax_rate")
+  hsnCode       String?   @map("hsn_code")
   stock         Int
   minStock      Int       @map("min_stock")
   warehouseZone String    @map("warehouse_zone")
@@ -41,6 +45,7 @@ model Product {
   status        String
   lastUpdated   DateTime  @default(now()) @map("last_updated")
   supplier      String?
+  supplierId    String?   @map("supplier_id")
   rating        Float?
   branchId      String?   @map("branch_id")
   branchName    String?   @map("branch_name")
@@ -51,6 +56,34 @@ model Product {
   deletedBy     String?   @map("deleted_by")
 
   @@map("products")
+}
+
+model Supplier {
+  id            String   @id
+  code          String   @unique
+  name          String
+  category      String   @default("General Merchandise")
+  contactPerson String   @default("") @map("contact_person")
+  phone         String   @default("")
+  email         String   @default("")
+  address       String?
+  city          String?
+  state         String?
+  pincode       String?
+  gstin         String?
+  pan           String?
+  paymentTerms  String   @default("Net 30") @map("payment_terms")
+  rating        Int      @default(5)
+  status        String   @default("active")
+  bankName      String?  @map("bank_name")
+  bankAccountNo String?  @map("bank_account_no")
+  bankIfsc      String?  @map("bank_ifsc")
+  notes         String?
+  branchId      String?  @map("branch_id")
+  branchName    String?  @map("branch_name")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("suppliers")
 }
 
 model WarehouseZone {
@@ -193,20 +226,23 @@ model EventStall {
 }
 
 model EventAllocation {
-  id           String   @id
-  eventId      String   @map("event_id")
-  sku          String
-  productName  String   @map("product_name")
-  category     String
-  allocatedQty Int      @map("allocated_qty")
-  soldQty      Int      @default(0) @map("sold_qty")
-  damagedQty   Int      @default(0) @map("damaged_qty")
-  returnedQty  Int      @default(0) @map("returned_qty")
-  price        Float
-  stallId      String?  @map("stall_id")
-  stallName    String?  @map("stall_name")
-  managerEmail String?  @map("manager_email")
-  createdAt    DateTime @default(now()) @map("created_at")
+  id                       String   @id
+  eventId                  String   @map("event_id")
+  sku                      String
+  productName              String   @map("product_name")
+  category                 String
+  allocatedQty             Int      @map("allocated_qty")
+  soldQty                  Int      @default(0) @map("sold_qty")
+  damagedQty               Int      @default(0) @map("damaged_qty")
+  returnedQty              Int      @default(0) @map("returned_qty")
+  price                    Float
+  regularPrice             Float?   @map("regular_price")
+  stallMemberDiscount      Float?   @default(0.0) @map("stall_member_discount")
+  stallMemberPurchasePrice Float?   @map("stall_member_purchase_price")
+  stallId                  String?  @map("stall_id")
+  stallName                String?  @map("stall_name")
+  managerEmail             String?  @map("manager_email")
+  createdAt                DateTime @default(now()) @map("created_at")
 
   @@map("event_allocations")
 }
@@ -334,4 +370,32 @@ model StockMovement {
   batchNo     String?  @map("batch_no")
 
   @@map("stock_movements")
+}
+
+model StallMemberDiscountLedger {
+  id                      String   @id
+  memberId                String   @map("member_id")
+  memberName              String   @map("member_name")
+  memberEmail             String   @map("member_email")
+  memberContact           String?  @map("member_contact")
+  eventId                 String   @map("event_id")
+  eventName               String   @map("event_name")
+  stallId                 String?  @map("stall_id")
+  stallName               String?  @map("stall_name")
+  sku                     String
+  productName             String   @map("product_name")
+  category                String?
+  allocatedQty            Int      @map("allocated_qty")
+  returnedQty             Int      @default(0) @map("returned_qty")
+  regularPrice            Float    @map("regular_price")
+  discountPerUnit         Float    @map("discount_per_unit")
+  discountedPurchasePrice Float    @map("discounted_purchase_price")
+  totalOriginalValue      Float    @map("total_original_value")
+  totalDiscountGiven      Float    @map("total_discount_given")
+  totalDiscountedValue    Float    @map("total_discounted_value")
+  allocatedBy             String   @map("allocated_by")
+  allocationDate          DateTime @default(now()) @map("allocation_date")
+  isCancelled             Boolean  @default(false) @map("is_cancelled")
+
+  @@map("stall_member_discount_ledger")
 }

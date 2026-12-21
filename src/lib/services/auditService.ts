@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { AuditLog, StockMovement } from '../../types';
 import { INITIAL_MOVEMENTS } from '../../data/initialData';
@@ -9,7 +9,7 @@ if (!MemoryDb.stockMovements || MemoryDb.stockMovements.length === 0) {
 
 export async function getAuditLogs(branchId?: string): Promise<AuditLog[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const whereClause: any = {};
       if (branchId && branchId !== '*') {
         whereClause.branchId = branchId;
@@ -32,7 +32,7 @@ export async function getAuditLogs(branchId?: string): Promise<AuditLog[]> {
       }));
     }
   } catch (error) {
-    console.warn('Prisma getAuditLogs failed, falling back to MemoryDb:', error);
+    handlePrismaError('getAuditLogs', error);
   }
   let list = MemoryDb.auditLogs || [];
   if (branchId && branchId !== '*') {
@@ -51,7 +51,7 @@ export async function createAuditLog(
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbLog = await prisma.auditLog.create({
         data: {
           id: newLog.id,
@@ -80,7 +80,7 @@ export async function createAuditLog(
       };
     }
   } catch (error) {
-    console.warn('Prisma createAuditLog failed, falling back to MemoryDb:', error);
+    handlePrismaError('createAuditLog', error);
   }
 
   MemoryDb.auditLogs = [newLog, ...MemoryDb.auditLogs];
@@ -89,7 +89,7 @@ export async function createAuditLog(
 
 export async function getStockMovements(branchId?: string): Promise<StockMovement[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const whereClause: any = {};
       if (branchId && branchId !== '*') {
         whereClause.branchId = branchId;
@@ -115,7 +115,7 @@ export async function getStockMovements(branchId?: string): Promise<StockMovemen
       }));
     }
   } catch (error) {
-    console.warn('Prisma getStockMovements failed, falling back to MemoryDb:', error);
+    handlePrismaError('getStockMovements', error);
   }
   let list = MemoryDb.stockMovements && MemoryDb.stockMovements.length > 0 ? MemoryDb.stockMovements : INITIAL_MOVEMENTS;
   if (branchId && branchId !== '*') {
@@ -139,7 +139,7 @@ export async function createStockMovement(
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbMov = await prisma.stockMovement.create({
         data: {
           id: newMov.id,
@@ -174,7 +174,7 @@ export async function createStockMovement(
       };
     }
   } catch (error) {
-    console.warn('Prisma createStockMovement failed, falling back to MemoryDb:', error);
+    handlePrismaError('createStockMovement', error);
   }
 
   MemoryDb.stockMovements = [newMov, ...MemoryDb.stockMovements];

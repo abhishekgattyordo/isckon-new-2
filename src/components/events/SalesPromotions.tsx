@@ -50,7 +50,10 @@ import {
   exportEventToExcel,
   exportEventToPdf,
   exportEventToCsv,
-  EventExportData
+  EventExportData,
+  exportDiscountLedgerToExcel,
+  exportDiscountLedgerToPdf,
+  exportDiscountLedgerToCsv
 } from '../../lib/exportUtils';
 
 const EVENT_TYPES = [
@@ -112,7 +115,7 @@ export const SalesPromotions: React.FC = () => {
     }
     return 'evt-2026-01';
   });
-  const [workspaceSubTab, setWorkspaceSubTab] = useState<'dashboard' | 'inventory' | 'pos' | 'reports'>('dashboard');
+  const [workspaceSubTab, setWorkspaceSubTab] = useState<'dashboard' | 'inventory' | 'pos' | 'reports' | 'discount_ledger'>('dashboard');
 
   // Form States
   const [isCreating, setIsCreating] = useState(false);
@@ -572,8 +575,105 @@ export const SalesPromotions: React.FC = () => {
   const [allocProductId, setAllocProductId] = useState('');
   const [allocQty, setAllocQty] = useState<number>(10);
   const [allocStallId, setAllocStallId] = useState('');
+  const [allocDiscount, setAllocDiscount] = useState<number>(0);
+  const [allocPurchasePriceInput, setAllocPurchasePriceInput] = useState<string>('');
+
+  const selectedAllocProduct = products.find(p => p.id === allocProductId);
+  const regularProductPrice = selectedAllocProduct ? selectedAllocProduct.price : 0;
+
+  useEffect(() => {
+    if (selectedAllocProduct) {
+      setAllocDiscount(0);
+      setAllocPurchasePriceInput(String(selectedAllocProduct.price));
+    }
+  }, [allocProductId]);
+
+  const [calculatedStallMemberPurchasePrice, setCalculatedStallMemberPurchasePrice] = useState(0);
+
+  useEffect(() => {
+    if (selectedAllocProduct) {
+      const base = Number(selectedAllocProduct.price || 0);
+      const disc = Number(allocDiscount || 0);
+      setCalculatedStallMemberPurchasePrice(Math.max(0, base - disc));
+    }
+  }, [selectedAllocProduct, allocDiscount]);
+
+  const [discountLedgerEntries, setDiscountLedgerEntries] = useState<any[]>([]);
+  const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
+  const [ledgerEventFilter, setLedgerEventFilter] = useState('all');
+  const [ledgerYearFilter, setLedgerYearFilter] = useState('all');
+  const [ledgerReportMode, setLedgerReportMode] = useState<'all' | 'member' | 'event' | 'monthly' | 'yearly'>('all');
+  const [selectedLedgerMemberId, setSelectedLedgerMemberId] = useState<string>('');
+  const [selectedMemberModalEmail, setSelectedMemberModalEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch('/api/events/discount-ledger')
+      .then(r => r.json())
+      .then(data => {
+        if (data.success && Array.isArray(data.entries)) {
+          setDiscountLedgerEntries(data.entries);
+        }
+      })
+      .catch(() => {});
+  }, [activeTab]);
+
   const [emailManifestModalOpen, setEmailManifestModalOpen] = useState(false);
   const [selectedStallForEmail, setSelectedStallForEmail] = useState<any>(null);
+  const [addStallModalOpen, setAddStallModalOpen] = useState(false);
+  const [newStallForm, setNewStallForm] = useState({
+    stallName: '',
+    managerName: '',
+    managerContact: '',
+    managerEmail: '',
+    locationSpot: ''
+  });
+
+  const handleAddStallToEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEvent) return;
+    if (selectedEvent.status === 'ended') {
+      quickNotification('Event Closed', 'Cannot add stalls to a completed or closed event.', 'alert');
+      return;
+    }
+
+    const currentStalls = selectedEvent.stalls && selectedEvent.stalls.length > 0 
+      ? selectedEvent.stalls 
+      : [{
+          id: `stall-${Date.now()}-default`,
+          stallName: selectedEvent.stallLocation || 'Main Stall',
+          managerName: selectedEvent.managerName || 'Manager',
+          managerContact: '',
+          managerEmail: '',
+          locationSpot: 'Main'
+        }];
+
+    const newStallObj = {
+      id: `stall-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      eventId: selectedEvent.id,
+      stallName: newStallForm.stallName,
+      managerName: newStallForm.managerName,
+      managerContact: newStallForm.managerContact,
+      managerEmail: newStallForm.managerEmail,
+      locationSpot: newStallForm.locationSpot
+    };
+
+    const updatedStalls = [...currentStalls, newStallObj];
+
+    await updateEvent(selectedEvent.id, { stalls: updatedStalls });
+    setAddStallModalOpen(false);
+    setNewStallForm({
+      stallName: '',
+      managerName: '',
+      managerContact: '',
+      managerEmail: '',
+      locationSpot: ''
+    });
+    quickNotification(
+      'New Stall Added',
+      `Stall "${newStallObj.stallName}" successfully added to event "${selectedEvent.name}".`,
+      'success'
+    );
+  };
 
   // POS State
   const [posCart, setPosCart] = useState<{ product: Product; quantity: number; discount: number }[]>([]);
@@ -686,6 +786,9 @@ export const SalesPromotions: React.FC = () => {
       targetAlloc = {
         ...existingAlloc,
         allocatedQty: existingAlloc.allocatedQty + allocQty,
+        regularPrice: regularProductPrice || product.price,
+        stallMemberDiscount: Number(allocDiscount) || 0,
+        stallMemberPurchasePrice: calculatedStallMemberPurchasePrice,
         stallId: assignedStall?.id || existingAlloc.stallId,
         stallName: assignedStall?.stallName || existingAlloc.stallName,
         managerEmail: assignedStall?.managerEmail || existingAlloc.managerEmail
@@ -701,7 +804,10 @@ export const SalesPromotions: React.FC = () => {
         soldQty: 0,
         damagedQty: 0,
         returnedQty: 0,
-        price: product.price,
+        price: product.price, // Customer regular selling price remains ₹500
+        regularPrice: product.price,
+        stallMemberDiscount: Number(allocDiscount) || 0,
+        stallMemberPurchasePrice: calculatedStallMemberPurchasePrice,
         stallId: assignedStall?.id || undefined,
         stallName: assignedStall?.stallName || 'Main Stall / Pavilion A',
         managerEmail: assignedStall?.managerEmail || 'manager@iskcon.net'
@@ -741,8 +847,47 @@ export const SalesPromotions: React.FC = () => {
           return finalAllocs;
         });
       }
+
+      // Record in Stall Member Discount Ledger
+      const memberEmail = targetAlloc.managerEmail || assignedStall?.managerEmail || 'manager@iskcon.net';
+      const memberName = assignedStall?.managerName || 'Stall Manager';
+      const regPrice = Number(targetAlloc.regularPrice || product.price);
+      const discPerUnit = Number(targetAlloc.stallMemberDiscount || 0);
+      const purPrice = Number(targetAlloc.stallMemberPurchasePrice || (regPrice - discPerUnit));
+
+      const ledgerPayload = {
+        memberId: memberEmail.toLowerCase().trim(),
+        memberName,
+        memberEmail,
+        memberContact: assignedStall?.managerContact || '',
+        eventId: targetEventId,
+        eventName: selectedEvent?.name || 'Sales Event',
+        stallId: assignedStall?.id,
+        stallName: assignedStall?.stallName || 'Main Stall',
+        sku: product.sku,
+        productName: product.name,
+        category: product.category || 'General',
+        allocatedQty: allocQty,
+        returnedQty: 0,
+        regularPrice: regPrice,
+        discountPerUnit: discPerUnit,
+        discountedPurchasePrice: purPrice,
+        allocatedBy: user?.name || 'Super Admin',
+        isCancelled: false
+      };
+
+      await fetch('/api/events/discount-ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ledgerPayload)
+      });
+      const ledgerRes = await fetch('/api/events/discount-ledger');
+      const ledgerData = await ledgerRes.json();
+      if (ledgerData.success && Array.isArray(ledgerData.entries)) {
+        setDiscountLedgerEntries(ledgerData.entries);
+      }
     } catch (err) {
-      console.warn('Error saving allocation to backend:', err);
+      console.warn('Error saving allocation or discount ledger to backend:', err);
     }
 
     // Update allocated SKUs count on the event
@@ -2275,12 +2420,13 @@ export const SalesPromotions: React.FC = () => {
           </div>
 
           {/* Sub-tabs Panel */}
-          <div className="flex border-b border-slate-200 dark:border-slate-800">
+          <div className="flex overflow-x-auto border-b border-slate-200 dark:border-slate-800 scrollbar-none">
             {[
               { id: 'dashboard', label: 'Dashboard & Stats', icon: TrendingUp },
               { id: 'inventory', label: 'Allocated Inventory', icon: Boxes },
               { id: 'pos', label: 'Event POS checkout', icon: ShoppingCart, badge: selectedEvent?.status === 'active' ? 'Live' : null },
-              { id: 'reports', label: 'Reports & Reconciliation', icon: FileSpreadsheet }
+              { id: 'reports', label: 'Reports & Reconciliation', icon: FileSpreadsheet },
+              { id: 'discount_ledger', label: 'Stall Member Discount Ledger', icon: Tags }
             ]
             .filter(tab => !(isStaffOnly && tab.id === 'inventory'))
             .map(tab => {
@@ -2290,14 +2436,14 @@ export const SalesPromotions: React.FC = () => {
                 <button
                   key={tab.id}
                   onClick={() => setWorkspaceSubTab(tab.id as any)}
-                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 py-3 px-4 text-xs font-bold border-b-2 transition-all relative ${
+                  className={`shrink-0 flex items-center justify-center gap-2 py-3 px-4 text-xs font-bold border-b-2 transition-all relative whitespace-nowrap ${
                     isSubActive
                       ? 'border-amber-500 text-amber-600 font-bold'
                       : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span className="hidden sm:inline">{tab.label}</span>
+                  <Icon className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>{tab.label}</span>
                   {tab.badge && (
                     <span className="bg-emerald-500 text-white text-[8px] font-mono px-1 py-0.2 rounded-md uppercase shrink-0">
                       {tab.badge}
@@ -2513,8 +2659,8 @@ export const SalesPromotions: React.FC = () => {
                     <span>Allocate Stock from Central Warehouse</span>
                   </h3>
 
-                  <form onSubmit={handleAllocateInventory} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end text-xs">
-                    <div>
+                  <form onSubmit={handleAllocateInventory} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end text-xs">
+                    <div className="lg:col-span-2">
                       <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">
                         Select Product SKU
                       </label>
@@ -2549,6 +2695,57 @@ export const SalesPromotions: React.FC = () => {
 
                     <div>
                       <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">
+                        Regular Price (₹)
+                      </label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={`₹${regularProductPrice}`}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-mono font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">
+                        Stall Member Disc (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={regularProductPrice}
+                        value={allocDiscount}
+                        onChange={e => {
+                          const disc = Number(e.target.value);
+                          setAllocDiscount(disc);
+                          setAllocPurchasePriceInput(String(Math.max(0, regularProductPrice - disc)));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-mono text-amber-600 font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">
+                        Stall Purchase (₹) [Editable]
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={regularProductPrice}
+                        value={allocPurchasePriceInput !== '' ? allocPurchasePriceInput : calculatedStallMemberPurchasePrice}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setAllocPurchasePriceInput(val);
+                          const num = Number(val);
+                          if (!isNaN(num)) {
+                            setAllocDiscount(Math.max(0, regularProductPrice - num));
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 text-amber-800 dark:text-amber-400 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-3">
+                      <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">
                         Assign Stall & Manager Email
                       </label>
                       <select
@@ -2565,22 +2762,35 @@ export const SalesPromotions: React.FC = () => {
                       </select>
                     </div>
 
-                    <button
-                      type="submit"
-                      className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold font-mono text-xs shadow-md transition-transform active:scale-95"
-                    >
-                      ALLOCATE TO STALLS
-                    </button>
+                    <div className="lg:col-span-3">
+                      <button
+                        type="submit"
+                        className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold font-mono text-xs shadow-md transition-transform active:scale-95 cursor-pointer"
+                      >
+                        ALLOCATE TO STALLS (WITH BULK DISCOUNT)
+                      </button>
+                    </div>
                   </form>
                 </div>
               )}
 
               {/* Multi-Stall Manager Manifests Summary Cards */}
               <div className="space-y-3">
-                <h3 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono tracking-wider flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-amber-500" />
-                  <span>Configured Event Stalls & Manager Manifests</span>
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono tracking-wider flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-amber-500" />
+                    <span>Configured Event Stalls & Manager Manifests ({selectedEvent?.stalls?.length || 1})</span>
+                  </h3>
+                  {selectedEvent?.status !== 'ended' && (
+                    <button
+                      onClick={() => setAddStallModalOpen(true)}
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold font-mono text-xs flex items-center gap-1.5 shadow-sm transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>+ Add New Stall</span>
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(selectedEvent?.stalls && selectedEvent.stalls.length > 0 ? selectedEvent.stalls : [
                     { id: 'default', stallName: selectedEvent?.stallLocation || 'Main Temple Stall', managerName: selectedEvent?.managerName || 'Manager', managerContact: '+91 94480 12345', managerEmail: 'manager@iskcon.net', locationSpot: 'Main Courtyard' }
@@ -2706,8 +2916,9 @@ export const SalesPromotions: React.FC = () => {
                           <th className="pb-3 text-center">Damaged Qty</th>
                           <th className="pb-3 text-center">Returned Qty</th>
                           <th className="pb-3 text-center">Remaining Stock</th>
-                          <th className="pb-3 text-right">Price</th>
-                          <th className="pb-3 text-right">Total sales</th>
+                          <th className="pb-3 text-right">Customer Price</th>
+                          <th className="pb-3 text-right">Stall Purchase</th>
+                          <th className="pb-3 text-right">Total Sales</th>
                           <th className="pb-3 text-center">Actions</th>
                         </tr>
                       </thead>
@@ -2773,6 +2984,12 @@ export const SalesPromotions: React.FC = () => {
                                 </span>
                               </td>
                               <td className="py-3 text-right font-mono">₹{a.price.toLocaleString('en-IN')}</td>
+                              <td className="py-3 text-right font-mono">
+                                <span className="font-bold text-amber-600">₹{a.stallMemberPurchasePrice !== undefined ? a.stallMemberPurchasePrice : a.price}</span>
+                                {a.stallMemberDiscount ? (
+                                  <span className="text-[9px] text-slate-400 block">Disc: ₹{a.stallMemberDiscount}</span>
+                                ) : null}
+                              </td>
                               <td className="py-3 text-right font-mono font-bold text-slate-900 dark:text-white">
                                 ₹{(a.soldQty * a.price).toLocaleString('en-IN')}
                               </td>
@@ -3291,6 +3508,564 @@ export const SalesPromotions: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Sub-tab 5: Stall Member Discount Ledger & Historical Tracking */}
+          {workspaceSubTab === 'discount_ledger' && (
+            <div className="space-y-6">
+              {/* Discount Ledger Header & Mode Switcher / Export Buttons */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                <div>
+                  <h3 className="font-bold text-slate-950 dark:text-white font-display text-base flex items-center gap-2">
+                    <Tags className="w-5 h-5 text-amber-500" />
+                    <span>Stall Member Discount Ledger & Historical Tracking</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Permanent centralized tracking of all bulk discounts given to members across events, months, and years.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => exportDiscountLedgerToExcel(discountLedgerEntries, 'Stall Member Discount Ledger')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-200 hover:text-emerald-700 flex items-center gap-1.5 font-bold text-xs transition-colors shadow-2xs"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Export Excel</span>
+                  </button>
+                  <button
+                    onClick={() => exportDiscountLedgerToPdf(discountLedgerEntries, 'Stall Member Discount Ledger')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-700 dark:text-slate-200 hover:text-rose-700 flex items-center gap-1.5 font-bold text-xs transition-colors shadow-2xs"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Export PDF</span>
+                  </button>
+                  <button
+                    onClick={() => exportDiscountLedgerToCsv(discountLedgerEntries, 'Stall Member Discount Ledger')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-700 dark:text-slate-200 hover:text-amber-700 flex items-center gap-1.5 font-bold text-xs transition-colors shadow-2xs"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Export CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Summary Cards */}
+              {(() => {
+                const totalDisc = discountLedgerEntries.reduce((a, c) => a + (c.totalDiscountGiven || 0), 0);
+                const totalOrig = discountLedgerEntries.reduce((a, c) => a + (c.totalOriginalValue || 0), 0);
+                const uniqueMems = new Set(discountLedgerEntries.map(e => e.memberId)).size;
+                const uniqueEvts = new Set(discountLedgerEntries.map(e => e.eventId)).size;
+                const totalQty = discountLedgerEntries.reduce((a, c) => a + (c.allocatedQty || 0), 0);
+
+                return (
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-1">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase font-bold">Total Discount Given</span>
+                      <p className="font-bold text-emerald-600 font-mono text-lg">₹{totalDisc.toLocaleString('en-IN')}</p>
+                      <span className="text-[10px] text-slate-500 block">Across all events & members</span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-1">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase font-bold">Members Benefited</span>
+                      <p className="font-bold text-amber-600 font-mono text-lg">{uniqueMems} Members</p>
+                      <span className="text-[10px] text-slate-500 block">Stable unique IDs</span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-1">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase font-bold">Events Participated</span>
+                      <p className="font-bold text-indigo-600 font-mono text-lg">{uniqueEvts} Events</p>
+                      <span className="text-[10px] text-slate-500 block">Multi-event tracking</span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-1">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase font-bold">Products Distributed</span>
+                      <p className="font-bold text-slate-900 dark:text-white font-mono text-lg">{totalQty} Units</p>
+                      <span className="text-[10px] text-slate-500 block">Original value: ₹{totalOrig.toLocaleString('en-IN')}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* View Mode Selector Tabs */}
+              <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+                {[
+                  { id: 'all', label: 'Complete Ledger Transactions' },
+                  { id: 'member', label: 'Individual Member Ledger' },
+                  { id: 'event', label: 'Event-Wise Reports' },
+                  { id: 'monthly', label: 'Monthly Calculations' },
+                  { id: 'yearly', label: 'Yearly Calculations & Rankings' },
+                ].map(mode => (
+                  <button
+                    key={mode.id}
+                    onClick={() => setLedgerReportMode(mode.id as any)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                      ledgerReportMode === mode.id
+                        ? 'bg-amber-500 text-slate-950 shadow-md'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Mode 1: Complete Ledger Table */}
+              {ledgerReportMode === 'all' && (
+                <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                  <div className="flex flex-col sm:flex-row gap-3 justify-between items-center">
+                    <div className="relative flex-1 w-full max-w-sm">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        type="text"
+                        placeholder="Search member name, SKU, event or email..."
+                        value={ledgerSearchQuery}
+                        onChange={e => setLedgerSearchQuery(e.target.value)}
+                        className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="flex gap-2 w-full sm:w-auto">
+                      <select
+                        value={ledgerEventFilter}
+                        onChange={e => setLedgerEventFilter(e.target.value)}
+                        className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
+                      >
+                        <option value="all">All Events</option>
+                        {events.map(ev => (
+                          <option key={ev.id} value={ev.name}>{ev.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-3 px-3">Member Name & ID</th>
+                          <th className="py-3 px-3">Event & Stall</th>
+                          <th className="py-3 px-3">Product SKU & Name</th>
+                          <th className="py-3 px-3 text-center">Qty</th>
+                          <th className="py-3 px-3 text-right">Reg. Price</th>
+                          <th className="py-3 px-3 text-right">Discount/Unit</th>
+                          <th className="py-3 px-3 text-right">Member Price</th>
+                          <th className="py-3 px-3 text-right">Original Value</th>
+                          <th className="py-3 px-3 text-right">Total Discount</th>
+                          <th className="py-3 px-3 text-right">Member Value</th>
+                          <th className="py-3 px-3">Date & By</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
+                        {discountLedgerEntries
+                          .filter(e => {
+                            if (ledgerEventFilter !== 'all' && e.eventName !== ledgerEventFilter) return false;
+                            if (ledgerSearchQuery) {
+                              const q = ledgerSearchQuery.toLowerCase();
+                              return (
+                                e.memberName.toLowerCase().includes(q) ||
+                                e.memberEmail.toLowerCase().includes(q) ||
+                                e.sku.toLowerCase().includes(q) ||
+                                e.productName.toLowerCase().includes(q) ||
+                                e.eventName.toLowerCase().includes(q)
+                              );
+                            }
+                            return true;
+                          })
+                          .map(entry => (
+                            <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                              <td className="py-3 px-3">
+                                <span className="font-bold block text-slate-950 dark:text-white">{entry.memberName}</span>
+                                <span className="text-[10px] text-slate-400 font-mono">{entry.memberEmail}</span>
+                              </td>
+                              <td className="py-3 px-3">
+                                <span className="font-bold block text-slate-800 dark:text-slate-200">{entry.eventName}</span>
+                                <span className="text-[10px] text-amber-600">{entry.stallName || 'Main Stall'}</span>
+                              </td>
+                              <td className="py-3 px-3">
+                                <span className="font-mono font-bold text-indigo-600 block">{entry.sku}</span>
+                                <span className="text-[11px] text-slate-600 dark:text-slate-300">{entry.productName}</span>
+                              </td>
+                              <td className="py-3 px-3 text-center font-bold font-mono">{entry.allocatedQty}</td>
+                              <td className="py-3 px-3 text-right font-mono">₹{entry.regularPrice}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold text-amber-600">₹{entry.discountPerUnit}</td>
+                              <td className="py-3 px-3 text-right font-mono">₹{entry.discountedPurchasePrice}</td>
+                              <td className="py-3 px-3 text-right font-mono">₹{entry.totalOriginalValue.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{entry.totalDiscountGiven.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold">₹{entry.totalDiscountedValue.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3">
+                                <span className="block text-[11px]">{new Date(entry.allocationDate).toLocaleDateString('en-IN')}</span>
+                                <span className="text-[10px] text-slate-400">By {entry.allocatedBy}</span>
+                              </td>
+                            </tr>
+                          ))}
+                        {discountLedgerEntries.length === 0 && (
+                          <tr>
+                            <td colSpan={11} className="py-8 text-center text-slate-400">
+                              No discount ledger transactions recorded yet. Allocate products with stall member discounts during event stock allocation.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Mode 2: Individual Member Ledger */}
+              {ledgerReportMode === 'member' && (
+                <div className="space-y-6">
+                  <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                    <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">Select Stall Member</h4>
+                        <p className="text-xs text-slate-400">View complete continuous discount history across all events and stalls.</p>
+                      </div>
+                      <select
+                        value={selectedLedgerMemberId}
+                        onChange={e => setSelectedLedgerMemberId(e.target.value)}
+                        className="px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white w-full sm:w-72"
+                      >
+                        <option value="">-- Choose Member --</option>
+                        {Array.from(new Set(discountLedgerEntries.map(e => e.memberId))).map(memId => {
+                          const memEntry = discountLedgerEntries.find(e => e.memberId === memId);
+                          return (
+                            <option key={memId} value={memId}>
+                              {memEntry?.memberName} ({memEntry?.memberEmail})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  </div>
+
+                  {selectedLedgerMemberId ? (
+                    (() => {
+                      const memberEntries = discountLedgerEntries.filter(e => e.memberId === selectedLedgerMemberId);
+                      const memberInfo = memberEntries[0];
+                      const totalEvents = new Set(memberEntries.map(e => e.eventId)).size;
+                      const totalProductsReceived = memberEntries.reduce((a, c) => a + c.allocatedQty, 0);
+                      const totalOrigVal = memberEntries.reduce((a, c) => a + c.totalOriginalValue, 0);
+                      const totalDiscGiven = memberEntries.reduce((a, c) => a + c.totalDiscountGiven, 0);
+                      const totalMemberVal = memberEntries.reduce((a, c) => a + c.totalDiscountedValue, 0);
+                      const avgDiscPct = totalOrigVal > 0 ? ((totalDiscGiven / totalOrigVal) * 100).toFixed(1) : '0';
+
+                      return (
+                        <div className="space-y-6">
+                          {/* Member Profile Summary Card */}
+                          <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                              <div className="flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center font-bold text-base">
+                                  {memberInfo?.memberName?.slice(0, 2).toUpperCase()}
+                                </div>
+                                <div>
+                                  <h3 className="font-bold text-base text-slate-950 dark:text-white font-display">
+                                    {memberInfo?.memberName}
+                                  </h3>
+                                  <p className="text-xs text-slate-400 font-mono">
+                                    {memberInfo?.memberEmail} • {memberInfo?.memberContact || 'No phone'}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => exportDiscountLedgerToPdf(memberEntries, `Member_Ledger_${memberInfo?.memberName}`)}
+                                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md"
+                              >
+                                <Download className="w-4 h-4" />
+                                <span>Export Member Ledger PDF</span>
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 text-center">
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Events Participated</span>
+                                <span className="font-bold font-mono text-slate-900 dark:text-white text-base mt-1 block">{totalEvents}</span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Products Received</span>
+                                <span className="font-bold font-mono text-indigo-600 text-base mt-1 block">{totalProductsReceived} Units</span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Original Value</span>
+                                <span className="font-bold font-mono text-slate-900 dark:text-white text-base mt-1 block">₹{totalOrigVal.toLocaleString('en-IN')}</span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Total Discount</span>
+                                <span className="font-bold font-mono text-emerald-600 text-base mt-1 block">₹{totalDiscGiven.toLocaleString('en-IN')}</span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Member Price Value</span>
+                                <span className="font-bold font-mono text-amber-600 text-base mt-1 block">₹{totalMemberVal.toLocaleString('en-IN')}</span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-slate-400 uppercase">Avg Discount %</span>
+                                <span className="font-bold font-mono text-indigo-500 text-base mt-1 block">{avgDiscPct}%</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Member Event-Wise & Product-Wise History Table */}
+                          <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                            <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">
+                              Event & Product-Wise Allocation History
+                            </h4>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs whitespace-nowrap">
+                                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                                  <tr>
+                                    <th className="py-3 px-3">Event Name</th>
+                                    <th className="py-3 px-3">Stall Assigned</th>
+                                    <th className="py-3 px-3">SKU & Product Name</th>
+                                    <th className="py-3 px-3 text-center">Qty</th>
+                                    <th className="py-3 px-3 text-right">Regular Price</th>
+                                    <th className="py-3 px-3 text-right">Discount/Unit</th>
+                                    <th className="py-3 px-3 text-right">Member Price</th>
+                                    <th className="py-3 px-3 text-right">Total Discount Given</th>
+                                    <th className="py-3 px-3">Allocation Date</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {memberEntries.map(entry => (
+                                    <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                                      <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">{entry.eventName}</td>
+                                      <td className="py-3 px-3 text-amber-600">{entry.stallName || 'Main Stall'}</td>
+                                      <td className="py-3 px-3">
+                                        <span className="font-mono text-indigo-600 font-bold block">{entry.sku}</span>
+                                        <span className="text-slate-600 dark:text-slate-300">{entry.productName}</span>
+                                      </td>
+                                      <td className="py-3 px-3 text-center font-bold font-mono">{entry.allocatedQty}</td>
+                                      <td className="py-3 px-3 text-right font-mono">₹{entry.regularPrice}</td>
+                                      <td className="py-3 px-3 text-right font-mono font-bold text-amber-600">₹{entry.discountPerUnit}</td>
+                                      <td className="py-3 px-3 text-right font-mono">₹{entry.discountedPurchasePrice}</td>
+                                      <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{entry.totalDiscountGiven.toLocaleString('en-IN')}</td>
+                                      <td className="py-3 px-3">{new Date(entry.allocationDate).toLocaleDateString('en-IN')}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="p-12 text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 text-xs">
+                      Please select a stall member from the dropdown above to inspect their permanent continuous discount ledger.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Mode 3: Event-Wise Discount Report */}
+              {ledgerReportMode === 'event' && (
+                <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                  <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">Event-Wise Discount Reports</h4>
+                    <button
+                      onClick={() => exportDiscountLedgerToExcel(discountLedgerEntries, 'Event_Wise_Discount_Report')}
+                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Event Reports</span>
+                    </button>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-3 px-3">Event Name</th>
+                          <th className="py-3 px-3 text-center">Participating Members</th>
+                          <th className="py-3 px-3 text-center">Total Products Allocated</th>
+                          <th className="py-3 px-3 text-right">Total Original Value</th>
+                          <th className="py-3 px-3 text-right">Total Discount Given</th>
+                          <th className="py-3 px-3 text-right">Discounted Purchase Value</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {Array.from(new Set(discountLedgerEntries.map(e => e.eventId))).map(evId => {
+                          const evEntries = discountLedgerEntries.filter(e => e.eventId === evId);
+                          const evName = evEntries[0]?.eventName || evId;
+                          const membersCount = new Set(evEntries.map(e => e.memberId)).size;
+                          const totalQty = evEntries.reduce((a, c) => a + c.allocatedQty, 0);
+                          const origVal = evEntries.reduce((a, c) => a + c.totalOriginalValue, 0);
+                          const discGiven = evEntries.reduce((a, c) => a + c.totalDiscountGiven, 0);
+                          const netVal = evEntries.reduce((a, c) => a + c.totalDiscountedValue, 0);
+
+                          return (
+                            <tr key={evId} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                              <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">{evName}</td>
+                              <td className="py-3 px-3 text-center font-bold text-amber-600 font-mono">{membersCount} Members</td>
+                              <td className="py-3 px-3 text-center font-mono font-bold">{totalQty} Units</td>
+                              <td className="py-3 px-3 text-right font-mono">₹{origVal.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{discGiven.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold">₹{netVal.toLocaleString('en-IN')}</td>
+                            </tr>
+                          );
+                        })}
+                        {discountLedgerEntries.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-slate-400">No event records available.</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Mode 4: Monthly Discount Calculation */}
+              {ledgerReportMode === 'monthly' && (
+                <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                  <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">Monthly Discount Calculations</h4>
+                    <button
+                      onClick={() => exportDiscountLedgerToExcel(discountLedgerEntries, 'Monthly_Discount_Report')}
+                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Monthly Report</span>
+                    </button>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-3 px-3">Month & Year</th>
+                          <th className="py-3 px-3 text-center">Members Benefited</th>
+                          <th className="py-3 px-3 text-center">Products Allocated</th>
+                          <th className="py-3 px-3 text-right">Total Original Value</th>
+                          <th className="py-3 px-3 text-right">Total Discount Given</th>
+                          <th className="py-3 px-3 text-right">Total Discounted Value</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {Array.from(new Set(discountLedgerEntries.map(e => new Date(e.allocationDate).toLocaleString('en-IN', { month: 'long', year: 'numeric' })))).map(monthStr => {
+                          const mEntries = discountLedgerEntries.filter(e => new Date(e.allocationDate).toLocaleString('en-IN', { month: 'long', year: 'numeric' }) === monthStr);
+                          const memCount = new Set(mEntries.map(e => e.memberId)).size;
+                          const qty = mEntries.reduce((a, c) => a + c.allocatedQty, 0);
+                          const orig = mEntries.reduce((a, c) => a + c.totalOriginalValue, 0);
+                          const disc = mEntries.reduce((a, c) => a + c.totalDiscountGiven, 0);
+                          const net = mEntries.reduce((a, c) => a + c.totalDiscountedValue, 0);
+
+                          return (
+                            <tr key={monthStr} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                              <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">{monthStr}</td>
+                              <td className="py-3 px-3 text-center font-bold text-amber-600 font-mono">{memCount} Members</td>
+                              <td className="py-3 px-3 text-center font-mono font-bold">{qty} Units</td>
+                              <td className="py-3 px-3 text-right font-mono">₹{orig.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{disc.toLocaleString('en-IN')}</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold">₹{net.toLocaleString('en-IN')}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Mode 5: Yearly Discount Calculation & Member Rankings */}
+              {ledgerReportMode === 'yearly' && (
+                <div className="space-y-6">
+                  <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                    <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">Yearly Discount Calculations & Comparisons</h4>
+                      <button
+                        onClick={() => exportDiscountLedgerToExcel(discountLedgerEntries, 'Yearly_Discount_Report')}
+                        className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export Yearly Report</span>
+                      </button>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs whitespace-nowrap">
+                        <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                          <tr>
+                            <th className="py-3 px-3">Year</th>
+                            <th className="py-3 px-3 text-center">Events Conducted</th>
+                            <th className="py-3 px-3 text-center">Participating Members</th>
+                            <th className="py-3 px-3 text-center">Products Distributed</th>
+                            <th className="py-3 px-3 text-right">Original Value</th>
+                            <th className="py-3 px-3 text-right">Total Discount Given</th>
+                            <th className="py-3 px-3 text-right">Discounted Purchase Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {Array.from(new Set(discountLedgerEntries.map(e => new Date(e.allocationDate).getFullYear()))).sort().reverse().map(yr => {
+                            const yEntries = discountLedgerEntries.filter(e => new Date(e.allocationDate).getFullYear() === yr);
+                            const evCount = new Set(yEntries.map(e => e.eventId)).size;
+                            const memCount = new Set(yEntries.map(e => e.memberId)).size;
+                            const qty = yEntries.reduce((a, c) => a + c.allocatedQty, 0);
+                            const orig = yEntries.reduce((a, c) => a + c.totalOriginalValue, 0);
+                            const disc = yEntries.reduce((a, c) => a + c.totalDiscountGiven, 0);
+                            const net = yEntries.reduce((a, c) => a + c.totalDiscountedValue, 0);
+
+                            return (
+                              <tr key={yr} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                                <td className="py-3 px-3 font-bold text-slate-900 dark:text-white font-mono text-sm">{yr}</td>
+                                <td className="py-3 px-3 text-center font-mono">{evCount} Events</td>
+                                <td className="py-3 px-3 text-center font-bold text-amber-600 font-mono">{memCount} Members</td>
+                                <td className="py-3 px-3 text-center font-mono">{qty} Units</td>
+                                <td className="py-3 px-3 text-right font-mono">₹{orig.toLocaleString('en-IN')}</td>
+                                <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{disc.toLocaleString('en-IN')}</td>
+                                <td className="py-3 px-3 text-right font-mono font-bold">₹{net.toLocaleString('en-IN')}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Member-Wise Yearly Discount Ranking */}
+                  <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+                    <h4 className="font-bold text-sm text-slate-950 dark:text-white uppercase font-mono">
+                      Member-Wise Yearly Discount Ranking (Top Beneficiaries)
+                    </h4>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs whitespace-nowrap">
+                        <thead className="bg-slate-50 dark:bg-slate-950 text-slate-400 font-mono text-[10px] uppercase border-y border-slate-200 dark:border-slate-800">
+                          <tr>
+                            <th className="py-3 px-3">Rank</th>
+                            <th className="py-3 px-3">Member Name & Email</th>
+                            <th className="py-3 px-3 text-center">Events Attended</th>
+                            <th className="py-3 px-3 text-center">Products Received</th>
+                            <th className="py-3 px-3 text-right">Total Discount Received</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {(() => {
+                            const memberMap = new Map<string, { name: string; email: string; events: Set<string>; qty: number; disc: number }>();
+                            discountLedgerEntries.forEach(e => {
+                              const curr = memberMap.get(e.memberId) || { name: e.memberName, email: e.memberEmail, events: new Set(), qty: 0, disc: 0 };
+                              curr.events.add(e.eventId);
+                              curr.qty += e.allocatedQty;
+                              curr.disc += e.totalDiscountGiven;
+                              memberMap.set(e.memberId, curr);
+                            });
+
+                            const ranked = Array.from(memberMap.values()).sort((a, b) => b.disc - a.disc);
+
+                            return ranked.map((m, idx) => (
+                              <tr key={m.email} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                                <td className="py-3 px-3 font-bold font-mono text-amber-600">#{idx + 1}</td>
+                                <td className="py-3 px-3">
+                                  <span className="font-bold text-slate-900 dark:text-white block">{m.name}</span>
+                                  <span className="text-[10px] text-slate-400 font-mono">{m.email}</span>
+                                </td>
+                                <td className="py-3 px-3 text-center font-mono">{m.events.size} Events</td>
+                                <td className="py-3 px-3 text-center font-mono font-bold">{m.qty} Units</td>
+                                <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">₹{m.disc.toLocaleString('en-IN')}</td>
+                              </tr>
+                            ));
+                          })()}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
         )
       )}
@@ -3520,6 +4295,124 @@ export const SalesPromotions: React.FC = () => {
             <p className="text-[10px] text-slate-400">
               Please wait while the system compiles the transaction ledgers and reconciles allocated stock.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Add New Stall Modal (Post-Event Stall Addition) */}
+      {addStallModalOpen && selectedEvent && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="p-6 rounded-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 max-w-md w-full space-y-4 shadow-xl text-xs relative">
+            <button
+              onClick={() => setAddStallModalOpen(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 flex items-center justify-center">
+                <Store className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-white font-display text-sm">Add New Stall to Event</h3>
+                <p className="text-[10px] text-slate-400 font-mono">Event: {selectedEvent.name}</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddStallToEvent} className="space-y-3">
+              <div>
+                <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">Stall Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newStallForm.stallName}
+                  onChange={e => setNewStallForm({ ...newStallForm, stallName: e.target.value })}
+                  placeholder="e.g. Pavilion C (Sweets & Prasadam)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">Manager Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={newStallForm.managerName}
+                    onChange={e => setNewStallForm({ ...newStallForm, managerName: e.target.value })}
+                    placeholder="e.g. Govinda Das"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">Contact Number</label>
+                  <input
+                    type="text"
+                    required
+                    value={newStallForm.managerContact}
+                    onChange={e => setNewStallForm({ ...newStallForm, managerContact: e.target.value })}
+                    placeholder="e.g. +91 94480 12345"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">Manager Email (Staff Auth)</label>
+                <select
+                  required
+                  value={newStallForm.managerEmail}
+                  onChange={e => {
+                    const email = e.target.value;
+                    const matched = users.find(u => u.email && u.email.toLowerCase() === email.toLowerCase());
+                    setNewStallForm(prev => ({
+                      ...prev,
+                      managerEmail: email,
+                      managerName: matched ? matched.name : prev.managerName,
+                      managerContact: matched && (matched as any).phone ? (matched as any).phone : prev.managerContact
+                    }));
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-mono"
+                >
+                  <option value="">-- Select Staff Manager --</option>
+                  {users.map(u => (
+                    <option key={u.id} value={u.email}>
+                      {u.name} ({u.email}) — {u.role}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-mono font-bold text-slate-400 uppercase block mb-1">Stall Location / Spot</label>
+                <input
+                  type="text"
+                  required
+                  value={newStallForm.locationSpot}
+                  onChange={e => setNewStallForm({ ...newStallForm, locationSpot: e.target.value })}
+                  placeholder="e.g. Temple Courtyard North Wing"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs"
+                />
+              </div>
+
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddStallModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  CANCEL
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>ADD NEW STALL</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

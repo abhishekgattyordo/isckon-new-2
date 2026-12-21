@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { MemoryDb } from '@/lib/dbStore';
+import { canUseDatabase } from '@/lib/prisma';
 
 export async function POST(req: NextRequest) {
   try {
     const { products, inwardNotes, orders, events, salesTags } = await req.json().catch(() => ({}));
 
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       // Database is connected, so database is the absolute source of truth.
       return NextResponse.json({ success: true, message: 'Database is active, sync skipped', dbConnected: true });
     }

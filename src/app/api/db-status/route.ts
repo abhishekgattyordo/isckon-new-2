@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getPrismaClient } from '@/lib/prisma';
+import { getPrismaClient, isDbUnreachableError, markDbUnreachable } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,13 +76,15 @@ export async function GET() {
     });
   } catch (error: any) {
     const latencyMs = Date.now() - startTime;
-    console.error('Database connection check error:', error);
+    if (isDbUnreachableError(error)) {
+      markDbUnreachable();
+    }
     return NextResponse.json({
       connected: false,
       status: 'Connection Error',
       message: error?.message || 'Failed to connect to PostgreSQL database.',
       latencyMs,
       timestamp: new Date().toISOString()
-    }, { status: 500 });
+    }, { status: 200 });
   }
 }

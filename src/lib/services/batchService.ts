@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { InventoryBatch } from '../../types';
 import { INITIAL_BATCHES } from '../../data/initialData';
@@ -12,7 +12,7 @@ if (!MemoryDb.batches || MemoryDb.batches.length === 0) {
  */
 export async function getBatches(includeOutOfStock = true, branchId?: string): Promise<InventoryBatch[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const whereClause: any = {};
       if (!includeOutOfStock) {
         whereClause.remainingQuantity = { gt: 0 };
@@ -52,7 +52,7 @@ export async function getBatches(includeOutOfStock = true, branchId?: string): P
       }
     }
   } catch (error) {
-    console.warn('Prisma getBatches failed, falling back to MemoryDb:', error);
+    handlePrismaError('getBatches', error);
   }
 
   const list = MemoryDb.batches || [];
@@ -82,7 +82,7 @@ export async function getActiveBatchesForSku(sku: string): Promise<InventoryBatc
   const normSku = sku.trim().toUpperCase();
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbBatches = await prisma.inventoryBatch.findMany({
         where: {
           sku: { equals: normSku, mode: 'insensitive' },
@@ -114,7 +114,7 @@ export async function getActiveBatchesForSku(sku: string): Promise<InventoryBatc
       }
     }
   } catch (error) {
-    console.warn('Prisma getActiveBatchesForSku failed:', error);
+    handlePrismaError('getActiveBatchesForSku', error);
   }
 
   const list = MemoryDb.batches || [];

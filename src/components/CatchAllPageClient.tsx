@@ -1,35 +1,89 @@
 'use client';
 
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { ModuleType } from '@/types';
 import { useERP } from '@/context/ERPContext';
 import { canAccessModule, getModuleLabel, getDefaultPermissionsForRole, isEventStaff } from '@/lib/authUtils';
 import { ShieldAlert, ArrowLeft, Lock, UserCheck } from 'lucide-react';
 
-// Import all main module components statically to avoid dynamic chunk loading failures
-import { ExecutiveDashboard } from '@/components/dashboard/ExecutiveDashboard';
-import { POSTerminal } from '@/components/pos/POSTerminal';
-import { MaterialInwardWizard } from '@/components/inward/MaterialInwardWizard';
-import { ProductManagement } from '@/components/products/ProductManagement';
-import { InventoryDashboard } from '@/components/inventory/InventoryDashboard';
-import { BarcodeManager } from '@/components/barcode/BarcodeManager';
-import { SalesPromotions } from '@/components/events/SalesPromotions';
-import { BIAnalytics } from '@/components/reports/BIAnalytics';
-import { SettingsPage } from '@/components/settings/SettingsPage';
-import { AuditLogPage } from '@/components/reports/AuditLogPage';
-import { RecycleBinPage } from '@/components/recycle/RecycleBinPage';
-import { SupplierManagement } from '@/components/suppliers/SupplierManagement';
+const ModuleLoadingFallback = () => (
+  <div className="min-h-[45vh] flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+    <div className="w-7 h-7 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+    <span className="text-xs font-semibold">Loading module workspace...</span>
+  </div>
+);
+
+const ExecutiveDashboard = dynamic(
+  () => import('@/components/dashboard/ExecutiveDashboard').then(m => m.ExecutiveDashboard),
+  { loading: ModuleLoadingFallback }
+);
+const POSTerminal = dynamic(
+  () => import('@/components/pos/POSTerminal').then(m => m.POSTerminal),
+  { loading: ModuleLoadingFallback }
+);
+const MaterialInwardWizard = dynamic(
+  () => import('@/components/inward/MaterialInwardWizard').then(m => m.MaterialInwardWizard),
+  { loading: ModuleLoadingFallback }
+);
+const ProductManagement = dynamic(
+  () => import('@/components/products/ProductManagement').then(m => m.ProductManagement),
+  { loading: ModuleLoadingFallback }
+);
+const InventoryDashboard = dynamic(
+  () => import('@/components/inventory/InventoryDashboard').then(m => m.InventoryDashboard),
+  { loading: ModuleLoadingFallback }
+);
+const BarcodeManager = dynamic(
+  () => import('@/components/barcode/BarcodeManager').then(m => m.BarcodeManager),
+  { loading: ModuleLoadingFallback }
+);
+const SalesPromotions = dynamic(
+  () => import('@/components/events/SalesPromotions').then(m => m.SalesPromotions),
+  { loading: ModuleLoadingFallback }
+);
+const StallMemberLedgerPage = dynamic(
+  () => import('@/components/events/StallMemberLedgerPage').then(m => m.StallMemberLedgerPage),
+  { loading: ModuleLoadingFallback }
+);
+const BIAnalytics = dynamic(
+  () => import('@/components/reports/BIAnalytics').then(m => m.BIAnalytics),
+  { loading: ModuleLoadingFallback }
+);
+const SettingsPage = dynamic(
+  () => import('@/components/settings/SettingsPage').then(m => m.SettingsPage),
+  { loading: ModuleLoadingFallback }
+);
+const AuditLogPage = dynamic(
+  () => import('@/components/reports/AuditLogPage').then(m => m.AuditLogPage),
+  { loading: ModuleLoadingFallback }
+);
+const RecycleBinPage = dynamic(
+  () => import('@/components/recycle/RecycleBinPage').then(m => m.RecycleBinPage),
+  { loading: ModuleLoadingFallback }
+);
+const SupplierManagement = dynamic(
+  () => import('@/components/suppliers/SupplierManagement').then(m => m.SupplierManagement),
+  { loading: ModuleLoadingFallback }
+);
 
 export default function CatchAllPageClient({ initialModule }: { initialModule?: ModuleType | 'audit' } = {}) {
   const { activeModule, setActiveModule, user, currentBranch } = useERP();
+  const syncedInitialRef = React.useRef<string | undefined>(undefined);
 
   React.useEffect(() => {
-    if (initialModule && activeModule !== initialModule) {
-      setActiveModule(initialModule);
+    if (initialModule && syncedInitialRef.current !== initialModule) {
+      syncedInitialRef.current = initialModule;
+      if (activeModule !== initialModule) {
+        setActiveModule(initialModule, false);
+      }
     }
-  }, [initialModule, setActiveModule, activeModule]);
+  }, [initialModule, activeModule, setActiveModule]);
 
-  const currentMod = initialModule || activeModule;
+  const currentMod =
+    initialModule && syncedInitialRef.current !== initialModule
+      ? initialModule
+      : activeModule;
 
   // Route Guard / Middleware enforcement
   const isAllowed = canAccessModule(user, currentMod);
@@ -123,6 +177,8 @@ export default function CatchAllPageClient({ initialModule }: { initialModule?: 
       return <BarcodeManager />;
     case 'events':
       return <SalesPromotions />;
+    case 'discount_ledger':
+      return <StallMemberLedgerPage />;
     case 'reports':
       return <BIAnalytics />;
     case 'users':

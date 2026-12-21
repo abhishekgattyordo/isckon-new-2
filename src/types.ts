@@ -9,6 +9,7 @@ export type ModuleType =
   | 'barcode'
   | 'pos'
   | 'events'
+  | 'discount_ledger'
   | 'reports'
   | 'settings'
   | 'users'
@@ -74,6 +75,8 @@ export interface Product {
   sku: string;
   name: string;
   category: string;
+  subcategory?: string;
+  unit?: string;
   price: number;
   cost: number;
   stock: number;
@@ -85,10 +88,12 @@ export interface Product {
   status: StockStatus;
   lastUpdated: string;
   supplier: string;
+  supplierId?: string;
   rating: number;
   description?: string;
   tags?: string[];
   taxRate?: number; // GST percentage e.g. 0, 5, 12, 18, 28
+  hsnCode?: string;
   branchId?: string;
   branchName?: string;
   isDeleted?: boolean;
@@ -388,6 +393,9 @@ export interface EventAllocation {
   damagedQty: number;
   returnedQty: number;
   price: number;
+  regularPrice?: number;
+  stallMemberDiscount?: number;
+  stallMemberPurchasePrice?: number;
   stallId?: string;
   stallName?: string;
   managerEmail?: string;

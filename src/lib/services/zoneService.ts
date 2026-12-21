@@ -1,5 +1,5 @@
 import { WarehouseZone } from '../../types';
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { INITIAL_ZONES } from '../../data/initialData';
 import { calculateZoneStats } from '../warehouseUtils';
@@ -11,7 +11,7 @@ if (MemoryDb.zones.length === 0) {
 
 export async function getWarehouseZones(branchId?: string): Promise<WarehouseZone[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbZones = await prisma.warehouseZone.findMany({
         orderBy: { code: 'asc' }
       });
@@ -58,7 +58,7 @@ export async function getWarehouseZones(branchId?: string): Promise<WarehouseZon
             }
           });
         } catch (e) {
-          console.warn('Could not auto-seed zone:', z.code, e);
+          handlePrismaError(`seedZone(${z.code})`, e);
         }
       }
 
@@ -78,7 +78,7 @@ export async function getWarehouseZones(branchId?: string): Promise<WarehouseZon
       }));
     }
   } catch (error) {
-    console.warn('Prisma getWarehouseZones failed, using memory store fallback:', error);
+    handlePrismaError('getWarehouseZones', error);
   }
 
   return MemoryDb.zones.length > 0 ? MemoryDb.zones : INITIAL_ZONES;
@@ -104,7 +104,7 @@ export async function createWarehouseZone(data: Partial<WarehouseZone>): Promise
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.warehouseZone.create({
         data: {
           id: newZone.id,
@@ -121,7 +121,7 @@ export async function createWarehouseZone(data: Partial<WarehouseZone>): Promise
       });
     }
   } catch (err) {
-    console.warn('Could not persist zone to database:', err);
+    handlePrismaError('createWarehouseZone', err);
   }
 
   MemoryDb.zones.push(newZone);

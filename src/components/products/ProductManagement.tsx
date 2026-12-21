@@ -30,10 +30,13 @@ import {
   IndianRupee,
   Lock,
   MapPin,
-  RefreshCw
+  RefreshCw,
+  FileSpreadsheet
 } from 'lucide-react';
 import { generateEan13Barcode } from '../../lib/barcodeUtils';
 import { getEffectiveProductPrice, getEffectiveBatchNo } from '../../lib/warehouseUtils';
+import { isBranchAdmin } from '../../lib/authUtils';
+import { BulkProductImportModal } from './BulkProductImportModal';
 
 interface CategorySearchDropdownProps {
   value: string;
@@ -393,7 +396,7 @@ const CategorySearchDropdown: React.FC<CategorySearchDropdownProps> = ({
 };
 
 export const ProductManagement: React.FC = () => {
-  const { products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, currentBranch, suppliers, categories: dbCategories, addCategory } = useERP();
+  const { user, products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, currentBranch, suppliers, categories: dbCategories, addCategory } = useERP();
   
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [searchQuery, setSearchQuery] = useState('');
@@ -405,6 +408,7 @@ export const ProductManagement: React.FC = () => {
   const [viewingBatchesProduct, setViewingBatchesProduct] = useState<Product | null>(null);
   const [batchSearchQuery, setBatchSearchQuery] = useState('');
   const [selectedDetailProduct, setSelectedDetailProduct] = useState<Product | null>(null);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   
   // Selection state
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -634,7 +638,17 @@ export const ProductManagement: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          {isBranchAdmin(user) && (
+            <button
+              onClick={() => setIsBulkImportOpen(true)}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-all shadow-sm shadow-emerald-600/20 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>BULK IMPORT (EXCEL)</span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               const csv = [
@@ -1667,6 +1681,12 @@ export const ProductManagement: React.FC = () => {
           }}
         />
       )}
+
+      {/* Bulk Product Import (Excel) Modal */}
+      <BulkProductImportModal
+        isOpen={isBulkImportOpen}
+        onClose={() => setIsBulkImportOpen(false)}
+      />
     </div>
   );
 };

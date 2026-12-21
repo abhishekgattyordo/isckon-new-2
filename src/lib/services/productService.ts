@@ -1,9 +1,40 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, isDbUnreachableError, markDbUnreachable, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { Product } from '../../types';
 import { INITIAL_PRODUCTS } from '../../data/initialData';
 import { generateEan13Barcode } from '../barcodeUtils';
 import { getEventAllocations } from './eventService';
+
+let productSchemaEnsured = false;
+
+export async function ensureProductSchema(): Promise<void> {
+  if (productSchemaEnsured || !canUseDatabase()) return;
+  try {
+    const statements = [
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_id VARCHAR(255)',
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_name VARCHAR(255)',
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS subcategory VARCHAR(255)',
+      "ALTER TABLE products ADD COLUMN IF NOT EXISTS unit VARCHAR(64) DEFAULT 'PCS'",
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS tax_rate DOUBLE PRECISION DEFAULT 5',
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(64)',
+      'ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_id VARCHAR(255)',
+      "UPDATE products SET branch_id = 'branch-mangalore', branch_name = 'Mangalore ISKCON Jagannath Mandir' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'MGL-%' OR warehouse_zone LIKE '%Mangalore%')",
+      "UPDATE products SET branch_id = 'branch-bangalore', branch_name = 'Bangalore ISKCON Sri Radha Krishna Temple' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'BLR-%' OR warehouse_zone LIKE '%Bangalore%')",
+      "UPDATE products SET branch_id = 'branch-vrindavan-store', branch_name = 'Vrindavan Krishna Balaram Mandir' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'VRN-%' OR warehouse_zone LIKE '%Vrindavan%')",
+      "UPDATE products SET branch_id = 'branch-mumbai-juhu', branch_name = 'Mumbai Juhu Hare Krishna Land' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'BOM-%' OR warehouse_zone LIKE '%Mumbai%' OR warehouse_zone LIKE '%Juhu%')",
+      "UPDATE products SET branch_id = 'branch-delhi-glory', branch_name = 'Delhi Glory of India Centre' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'DEL-%' OR warehouse_zone LIKE '%Delhi%')",
+      "UPDATE products SET branch_id = 'branch-mayapur-hq', branch_name = 'Mayapur HQ Central' WHERE branch_id IS NULL OR branch_id = ''"
+    ];
+    for (const stmt of statements) {
+      await prisma.$executeRawUnsafe(stmt).catch(() => {});
+    }
+    productSchemaEnsured = true;
+  } catch (e: any) {
+    if (isDbUnreachableError(e)) {
+      markDbUnreachable();
+    }
+  }
+}
 
 if (MemoryDb.products.length === 0) {
   MemoryDb.products = [...INITIAL_PRODUCTS];
@@ -124,22 +155,8 @@ export async function getProducts(
   }
 
   try {
-    if (process.env.DATABASE_URL) {
-      try {
-        const statements = [
-          'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_id VARCHAR(255)',
-          'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_name VARCHAR(255)',
-          "UPDATE products SET branch_id = 'branch-mangalore', branch_name = 'Mangalore ISKCON Jagannath Mandir' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'MGL-%' OR warehouse_zone LIKE '%Mangalore%')",
-          "UPDATE products SET branch_id = 'branch-bangalore', branch_name = 'Bangalore ISKCON Sri Radha Krishna Temple' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'BLR-%' OR warehouse_zone LIKE '%Bangalore%')",
-          "UPDATE products SET branch_id = 'branch-vrindavan-store', branch_name = 'Vrindavan Krishna Balaram Mandir' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'VRN-%' OR warehouse_zone LIKE '%Vrindavan%')",
-          "UPDATE products SET branch_id = 'branch-mumbai-juhu', branch_name = 'Mumbai Juhu Hare Krishna Land' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'BOM-%' OR warehouse_zone LIKE '%Mumbai%' OR warehouse_zone LIKE '%Juhu%')",
-          "UPDATE products SET branch_id = 'branch-delhi-glory', branch_name = 'Delhi Glory of India Centre' WHERE (branch_id IS NULL OR branch_id = '') AND (sku LIKE 'DEL-%' OR warehouse_zone LIKE '%Delhi%')",
-          "UPDATE products SET branch_id = 'branch-mayapur-hq', branch_name = 'Mayapur HQ Central' WHERE branch_id IS NULL OR branch_id = ''"
-        ];
-        for (const stmt of statements) {
-          await prisma.$executeRawUnsafe(stmt).catch(() => {});
-        }
-      } catch (e) {}
+    if (canUseDatabase()) {
+      await ensureProductSchema();
 
       const whereClause: any = includeDeleted ? {} : { isDeleted: false };
       if (branchId && branchId !== '*') {
@@ -210,8 +227,12 @@ export async function getProducts(
             sku: p.sku,
             name: p.name,
             category: p.category,
+            subcategory: (p as any).subcategory || undefined,
+            unit: (p as any).unit || 'PCS',
             price: resolvedPrice,
             cost: Number(p.cost),
+            taxRate: (p as any).taxRate !== undefined && (p as any).taxRate !== null ? Number((p as any).taxRate) : undefined,
+            hsnCode: (p as any).hsnCode || undefined,
             stock: p.stock,
             minStock: p.minStock,
             warehouseZone: p.warehouseZone,
@@ -221,6 +242,7 @@ export async function getProducts(
             status: p.status as any,
             lastUpdated: p.lastUpdated ? p.lastUpdated.toISOString() : new Date().toISOString(),
             supplier: p.supplier || '',
+            supplierId: (p as any).supplierId || undefined,
             rating: Number(p.rating || 5),
             description: p.description || undefined,
             tags: p.tags || [],
@@ -261,7 +283,11 @@ export async function getProducts(
       }
     }
   } catch (error) {
-    console.warn('Prisma getProducts failed, falling back to MemoryDb:', error);
+    if (isDbUnreachableError(error)) {
+      markDbUnreachable();
+    } else {
+      console.warn('Prisma getProducts failed, falling back to MemoryDb:', error);
+    }
   }
 
   const memBatches = (MemoryDb.batches || [])
@@ -330,7 +356,7 @@ export async function getProducts(
 
 export async function getDeletedProducts(): Promise<Product[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbProducts = await prisma.product.findMany({
         where: { isDeleted: true },
         orderBy: { deletedAt: 'desc' },
@@ -341,8 +367,12 @@ export async function getDeletedProducts(): Promise<Product[]> {
         sku: p.sku,
         name: p.name,
         category: p.category,
+        subcategory: (p as any).subcategory || undefined,
+        unit: (p as any).unit || 'PCS',
         price: Number(p.price),
         cost: Number(p.cost),
+        taxRate: (p as any).taxRate !== undefined && (p as any).taxRate !== null ? Number((p as any).taxRate) : undefined,
+        hsnCode: (p as any).hsnCode || undefined,
         stock: p.stock,
         minStock: p.minStock,
         warehouseZone: p.warehouseZone,
@@ -352,6 +382,7 @@ export async function getDeletedProducts(): Promise<Product[]> {
         status: p.status as any,
         lastUpdated: p.lastUpdated ? p.lastUpdated.toISOString() : new Date().toISOString(),
         supplier: p.supplier || '',
+        supplierId: (p as any).supplierId || undefined,
         rating: Number(p.rating || 5),
         description: p.description || undefined,
         tags: p.tags || [],
@@ -361,7 +392,8 @@ export async function getDeletedProducts(): Promise<Product[]> {
       }));
     }
   } catch (error) {
-    console.warn('Prisma getDeletedProducts failed:', error);
+    if (isDbUnreachableError(error)) markDbUnreachable();
+    else console.warn('Prisma getDeletedProducts failed:', error);
   }
 
   const list = MemoryDb.products || [];
@@ -406,15 +438,20 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
   };
 
   try {
-    if (process.env.DATABASE_URL) {
-      const dbProd = await prisma.product.create({
+    if (canUseDatabase()) {
+      await ensureProductSchema();
+      const dbProd = await (prisma.product as any).create({
         data: {
           id: newProduct.id,
           sku: newProduct.sku,
           name: newProduct.name,
           category: newProduct.category,
+          subcategory: newProduct.subcategory || null,
+          unit: newProduct.unit || 'PCS',
           price: Number(newProduct.price),
           cost: Number(newProduct.cost),
+          taxRate: newProduct.taxRate !== undefined ? Number(newProduct.taxRate) : 5,
+          hsnCode: newProduct.hsnCode || null,
           stock: initialStock,
           minStock: minStock,
           warehouseZone: newProduct.warehouseZone,
@@ -423,6 +460,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           imageUrl: newProduct.imageUrl,
           status: computedStatus,
           supplier: newProduct.supplier,
+          supplierId: newProduct.supplierId || null,
           rating: Number(newProduct.rating || 5),
           description: newProduct.description,
           tags: newProduct.tags || [],
@@ -474,8 +512,12 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
         sku: dbProd.sku,
         name: dbProd.name,
         category: dbProd.category,
+        subcategory: (dbProd as any).subcategory || undefined,
+        unit: (dbProd as any).unit || 'PCS',
         price: Number(dbProd.price),
         cost: Number(dbProd.cost),
+        taxRate: (dbProd as any).taxRate !== undefined && (dbProd as any).taxRate !== null ? Number((dbProd as any).taxRate) : undefined,
+        hsnCode: (dbProd as any).hsnCode || undefined,
         stock: dbProd.stock,
         minStock: dbProd.minStock,
         warehouseZone: dbProd.warehouseZone,
@@ -485,6 +527,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
         status: dbProd.status as any,
         lastUpdated: dbProd.lastUpdated ? dbProd.lastUpdated.toISOString() : new Date().toISOString(),
         supplier: dbProd.supplier || '',
+        supplierId: (dbProd as any).supplierId || undefined,
         rating: Number(dbProd.rating || 5),
         description: dbProd.description || undefined,
         tags: dbProd.tags || [],
@@ -494,7 +537,8 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
       };
     }
   } catch (error) {
-    console.warn('Prisma createProduct failed, saving to MemoryDb:', error);
+    if (isDbUnreachableError(error)) markDbUnreachable();
+    else console.warn('Prisma createProduct failed, saving to MemoryDb:', error);
   }
 
   if (newProduct.barcode) {
@@ -535,15 +579,20 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
 
 export async function updateProductService(id: string, updates: Partial<Product>): Promise<Product | null> {
   try {
-    if (process.env.DATABASE_URL) {
-      const updated = await prisma.product.update({
+    if (canUseDatabase()) {
+      await ensureProductSchema();
+      const updated = await (prisma.product as any).update({
         where: { id },
         data: {
           sku: updates.sku,
           name: updates.name,
           category: updates.category,
+          subcategory: updates.subcategory,
+          unit: updates.unit,
           price: updates.price !== undefined ? Number(updates.price) : undefined,
           cost: updates.cost !== undefined ? Number(updates.cost) : undefined,
+          taxRate: updates.taxRate !== undefined ? Number(updates.taxRate) : undefined,
+          hsnCode: updates.hsnCode,
           stock: updates.stock !== undefined ? Number(updates.stock) : undefined,
           minStock: updates.minStock !== undefined ? Number(updates.minStock) : undefined,
           warehouseZone: updates.warehouseZone,
@@ -552,6 +601,7 @@ export async function updateProductService(id: string, updates: Partial<Product>
           imageUrl: updates.imageUrl,
           status: updates.status,
           supplier: updates.supplier,
+          supplierId: updates.supplierId,
           rating: updates.rating !== undefined ? Number(updates.rating) : undefined,
           description: updates.description,
           tags: updates.tags,
@@ -568,8 +618,12 @@ export async function updateProductService(id: string, updates: Partial<Product>
         sku: updated.sku,
         name: updated.name,
         category: updated.category,
+        subcategory: (updated as any).subcategory || undefined,
+        unit: (updated as any).unit || 'PCS',
         price: Number(updated.price),
         cost: Number(updated.cost),
+        taxRate: (updated as any).taxRate !== undefined && (updated as any).taxRate !== null ? Number((updated as any).taxRate) : undefined,
+        hsnCode: (updated as any).hsnCode || undefined,
         stock: updated.stock,
         minStock: updated.minStock,
         warehouseZone: updated.warehouseZone,
@@ -579,6 +633,7 @@ export async function updateProductService(id: string, updates: Partial<Product>
         status: updated.status as any,
         lastUpdated: updated.lastUpdated ? updated.lastUpdated.toISOString() : new Date().toISOString(),
         supplier: updated.supplier || '',
+        supplierId: (updated as any).supplierId || undefined,
         rating: Number(updated.rating || 5),
         description: updated.description || undefined,
         tags: updated.tags || [],
@@ -590,7 +645,8 @@ export async function updateProductService(id: string, updates: Partial<Product>
       };
     }
   } catch (error) {
-    console.warn('Prisma updateProduct failed, updating in MemoryDb:', error);
+    if (isDbUnreachableError(error)) markDbUnreachable();
+    else console.warn('Prisma updateProduct failed, updating in MemoryDb:', error);
   }
 
   const idx = MemoryDb.products.findIndex(p => p.id === id);
@@ -605,7 +661,7 @@ export async function updateProductService(id: string, updates: Partial<Product>
 export async function softDeleteProductService(id: string, deletedBy = 'System User'): Promise<boolean> {
   const now = new Date();
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.product.update({
         where: { id },
         data: {
@@ -618,7 +674,7 @@ export async function softDeleteProductService(id: string, deletedBy = 'System U
       return true;
     }
   } catch (error) {
-    console.warn('Prisma softDeleteProduct failed:', error);
+    handlePrismaError('softDeleteProductService', error);
   }
 
   const idx = MemoryDb.products.findIndex(p => p.id === id);
@@ -636,7 +692,7 @@ export async function softDeleteProductService(id: string, deletedBy = 'System U
 
 export async function restoreProductService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.product.update({
         where: { id },
         data: {
@@ -649,7 +705,7 @@ export async function restoreProductService(id: string): Promise<boolean> {
       return true;
     }
   } catch (error) {
-    console.warn('Prisma restoreProduct failed:', error);
+    handlePrismaError('restoreProductService', error);
   }
 
   const idx = MemoryDb.products.findIndex(p => p.id === id);
@@ -668,14 +724,14 @@ export async function restoreProductService(id: string): Promise<boolean> {
 
 export async function permanentDeleteProductService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.product.delete({
         where: { id },
       });
       return true;
     }
   } catch (error) {
-    console.warn('Prisma permanentDeleteProduct failed:', error);
+    handlePrismaError('permanentDeleteProductService', error);
   }
 
   const idx = MemoryDb.products.findIndex(p => p.id === id);

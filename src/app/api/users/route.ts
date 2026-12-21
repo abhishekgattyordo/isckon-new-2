@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUsers, createUser, updateUserService, softDeleteUserService, permanentDeleteUserService, restoreUserService } from '@/lib/services/userService';
+import {
+  getUsers,
+  createUser,
+  updateUserService,
+  softDeleteUserService,
+  permanentDeleteUserService,
+  restoreUserService
+} from '@/lib/services/userService';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,13 +14,25 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const includeDeleted = searchParams.get('includeDeleted') === 'true';
-    const branchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
+    // Only filter by branch when explicitly requested via ?branchId=... query param
+    // Do NOT filter by implicit x-branch-id header so Staff & RBAC always sees all registered accounts
+    const branchId = searchParams.get('branchId') || undefined;
     const users = await getUsers(includeDeleted, branchId);
     const dbConnected = Boolean(process.env.DATABASE_URL);
-    return NextResponse.json({ success: true, users, dbConnected });
+    return NextResponse.json(
+      { success: true, users, dbConnected },
+      {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate'
+        }
+      }
+    );
   } catch (error: any) {
     console.error('Failed to get users:', error);
-    return NextResponse.json({ success: true, users: [], error: error?.message }, { status: 200 });
+    return NextResponse.json(
+      { success: false, users: [], error: error?.message || 'Failed to fetch users' },
+      { status: 500 }
+    );
   }
 }
 
@@ -22,16 +41,23 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     if (body.action === 'restore' && body.id) {
       const success = await restoreUserService(body.id);
-      return NextResponse.json({ success });
+      if (!success) {
+        return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true });
     }
-    if (!body.name || !body.email) {
+    if (!body?.name?.trim() || !body?.email?.trim()) {
       return NextResponse.json({ success: false, error: 'Name and email are required' }, { status: 400 });
     }
     const newUser = await createUser(body);
     return NextResponse.json({ success: true, user: newUser }, { status: 201 });
   } catch (error: any) {
     console.error('Failed to create user:', error);
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    const status = error?.status || (error?.code === 'P2002' ? 409 : 500);
+    return NextResponse.json(
+      { success: false, error: error?.message || 'Failed to create user' },
+      { status }
+    );
   }
 }
 
@@ -49,7 +75,11 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ success: true, user: updated });
   } catch (error: any) {
     console.error('Failed to update user:', error);
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    const status = error?.status || (error?.code === 'P2002' ? 409 : 500);
+    return NextResponse.json(
+      { success: false, error: error?.message || 'Failed to update user' },
+      { status }
+    );
   }
 }
 
@@ -68,9 +98,16 @@ export async function DELETE(req: NextRequest) {
       ? await permanentDeleteUserService(id)
       : await softDeleteUserService(id, deletedBy);
 
-    return NextResponse.json({ success, isPermanent: permanent });
+    if (!success) {
+      return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+    }
+
+    return NextResponse.json({ success: true, isPermanent: permanent });
   } catch (error: any) {
     console.error('Failed to delete user:', error);
-    return NextResponse.json({ success: false, error: error?.message }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: error?.message || 'Failed to delete user' },
+      { status: 500 }
+    );
   }
 }

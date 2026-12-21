@@ -39,6 +39,8 @@ import {
 import { ProductDetailModal } from '../products/ProductDetailModal';
 import { WarehouseZoneManagement } from '../settings/WarehouseZoneManagement';
 import { isProductInZone, calculateZoneStats } from '../../lib/warehouseUtils';
+import { isBranchAdmin } from '../../lib/authUtils';
+import { BulkProductImportModal } from '../products/BulkProductImportModal';
 
 export interface InventoryDashboardProps {
   initialTab?: 'batches' | 'audit' | 'configure_zones';
@@ -46,6 +48,7 @@ export interface InventoryDashboardProps {
 
 export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialTab = 'batches' }) => {
   const {
+    user,
     zones,
     products,
     movements,
@@ -58,6 +61,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
 
   // Tab State: 'batches' (Zone Inventory Batches) vs 'audit' (Stock Movement Audit Trail) vs 'configure_zones'
   const [activeTab, setActiveTab] = useState<'batches' | 'audit' | 'configure_zones'>(initialTab);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
 
   React.useEffect(() => {
     setActiveTab(initialTab);
@@ -289,6 +293,15 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          {isBranchAdmin(user) && (
+            <button
+              onClick={() => setIsBulkImportOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-sm cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Bulk Import (Excel)</span>
+            </button>
+          )}
           <button
             onClick={() => handleOpenTransferModal()}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-all shadow-sm cursor-pointer"
@@ -1567,6 +1580,12 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
           }}
         />
       )}
+
+      {/* Bulk Product Import (Excel) Modal */}
+      <BulkProductImportModal
+        isOpen={isBulkImportOpen}
+        onClose={() => setIsBulkImportOpen(false)}
+      />
     </div>
   );
 };

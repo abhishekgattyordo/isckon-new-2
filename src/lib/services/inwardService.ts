@@ -1,4 +1,4 @@
-import { prisma } from '../prisma';
+import { prisma, canUseDatabase, handlePrismaError } from '../prisma';
 import { MemoryDb } from '../dbStore';
 import { MaterialInwardNote } from '../../types';
 import { INITIAL_INWARD_NOTES } from '../../data/initialData';
@@ -10,7 +10,7 @@ if (!MemoryDb.inwardNotes || MemoryDb.inwardNotes.length === 0) {
 
 export async function getInwardNotes(includeDeleted = false, branchId?: string): Promise<MaterialInwardNote[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const whereClause: any = includeDeleted ? {} : { isDeleted: false };
       if (branchId && branchId !== '*') {
         whereClause.OR = [
@@ -35,7 +35,7 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
       } as unknown as MaterialInwardNote));
     }
   } catch (error) {
-    console.warn('Prisma getInwardNotes failed, falling back to MemoryDb:', error);
+    handlePrismaError('getInwardNotes', error);
   }
   const list = MemoryDb.inwardNotes || [];
   let res = includeDeleted ? list : list.filter(n => !n.isDeleted);
@@ -52,7 +52,7 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
 
 export async function getDeletedInwardNotes(): Promise<MaterialInwardNote[]> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbNotes = await prisma.materialInwardNote.findMany({
         where: { isDeleted: true },
         include: { items: true },
@@ -67,7 +67,7 @@ export async function getDeletedInwardNotes(): Promise<MaterialInwardNote[]> {
       } as unknown as MaterialInwardNote));
     }
   } catch (error) {
-    console.warn('Prisma getDeletedInwardNotes failed:', error);
+    handlePrismaError('getDeletedInwardNotes', error);
   }
   const list = MemoryDb.inwardNotes || [];
   return list.filter(n => n.isDeleted);
@@ -127,7 +127,7 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
   };
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       const dbNote = await prisma.$transaction(async (tx) => {
         const createdNote = await tx.materialInwardNote.create({
           data: {
@@ -253,7 +253,7 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
       } as unknown as MaterialInwardNote;
     }
   } catch (error) {
-    console.warn('Prisma createInwardNote failed, saving to MemoryDb:', error);
+    handlePrismaError('createInwardNote', error);
   }
 
   // Fallback to MemoryDb
@@ -369,7 +369,7 @@ export async function updateInwardNoteService(id: string, updates: Partial<Mater
         sellingPrice: item.sellingPrice ? Number(item.sellingPrice) : null,
       });
 
-      if (process.env.DATABASE_URL) {
+      if (canUseDatabase()) {
         try {
           const dbProd = await prisma.product.findUnique({ where: { sku: item.sku } });
           if (dbProd) {
@@ -430,7 +430,7 @@ export async function updateInwardNoteService(id: string, updates: Partial<Mater
   }
 
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.materialInwardNote.update({
         where: { id },
         data: {
@@ -445,7 +445,7 @@ export async function updateInwardNoteService(id: string, updates: Partial<Mater
       });
     }
   } catch (err) {
-    console.warn('Prisma updateInwardNote failed:', err);
+    handlePrismaError('updateInwardNoteService', err);
   }
 
   return updatedNote;
@@ -454,7 +454,7 @@ export async function updateInwardNoteService(id: string, updates: Partial<Mater
 export async function softDeleteInwardNoteService(id: string, deletedBy = 'System User'): Promise<boolean> {
   const now = new Date();
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.materialInwardNote.update({
         where: { id },
         data: {
@@ -466,7 +466,7 @@ export async function softDeleteInwardNoteService(id: string, deletedBy = 'Syste
       return true;
     }
   } catch (error) {
-    console.warn('Prisma softDeleteInwardNote failed:', error);
+    handlePrismaError('softDeleteInwardNoteService', error);
   }
 
   const idx = MemoryDb.inwardNotes.findIndex(n => n.id === id);
@@ -484,7 +484,7 @@ export async function softDeleteInwardNoteService(id: string, deletedBy = 'Syste
 
 export async function restoreInwardNoteService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.materialInwardNote.update({
         where: { id },
         data: {
@@ -496,7 +496,7 @@ export async function restoreInwardNoteService(id: string): Promise<boolean> {
       return true;
     }
   } catch (error) {
-    console.warn('Prisma restoreInwardNote failed:', error);
+    handlePrismaError('restoreInwardNoteService', error);
   }
 
   const idx = MemoryDb.inwardNotes.findIndex(n => n.id === id);
@@ -514,14 +514,14 @@ export async function restoreInwardNoteService(id: string): Promise<boolean> {
 
 export async function permanentDeleteInwardNoteService(id: string): Promise<boolean> {
   try {
-    if (process.env.DATABASE_URL) {
+    if (canUseDatabase()) {
       await prisma.materialInwardNote.delete({
         where: { id },
       });
       return true;
     }
   } catch (error) {
-    console.warn('Prisma permanentDeleteInwardNote failed:', error);
+    handlePrismaError('permanentDeleteInwardNoteService', error);
   }
 
   const idx = MemoryDb.inwardNotes.findIndex(n => n.id === id);

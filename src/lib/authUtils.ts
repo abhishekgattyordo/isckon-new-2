@@ -22,6 +22,7 @@ export const ALL_SYSTEM_MODULES: { id: ModuleType | 'audit'; label: string; desc
   { id: 'warehouse_config', label: 'Warehouse & Zone Config', description: 'Configure warehouse facilities, temperature control zones, and capacity slots.', category: 'Inventory & Catalog' },
   { id: 'barcode', label: 'Barcode & Labels', description: 'Design custom print labels, generate standard EAN barcodes, and trigger queue prints.', category: 'Inventory & Catalog' },
   { id: 'events', label: 'Sales Events & Stalls', description: 'Manage transient temple festival stalls, distribute offline stocks, and consolidate stall summaries.', category: 'Promotions & Events' },
+  { id: 'discount_ledger', label: 'Stall Member Ledger', description: 'Permanent centralized tracking of all bulk discounts given to stall members across active and closed events.', category: 'Promotions & Events' },
   { id: 'reports', label: 'Reports & Analytics', description: 'Review comprehensive profit margins, track sales trends, and download tax compliance invoices.', category: 'Reports' },
   { id: 'audit', label: 'Audit Trail & Compliance Logs', description: 'Trace tamper-evident activity history, login logs, stock adjustments, and administrative overrides.', category: 'Security' },
   { id: 'settings', label: 'Settings & Staff Config', description: 'Update temple identity details, configure dynamic branding palettes, and manage user accounts and RBAC.', category: 'Administration' },

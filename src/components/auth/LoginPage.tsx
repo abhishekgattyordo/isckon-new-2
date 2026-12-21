@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const { login, theme, setTheme, settings, users, resetUserPassword, branches, refreshUsers } = useERP();
+  const { login, theme, setTheme, settings, users, resetUserPassword, branches, refreshUsers, refreshBranches } = useERP();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -55,41 +55,44 @@ export const LoginPage: React.FC = () => {
   const [remoteUsers, setRemoteUsers] = useState<UserProfile[]>([]);
   const [isLoadingStaff, setIsLoadingStaff] = useState(false);
 
-  const loadStaffAccounts = async () => {
+  const loadStaffAccounts = async (): Promise<UserProfile[]> => {
     try {
       setIsLoadingStaff(true);
-      const res = await fetch('/api/users');
+      const res = await fetch('/api/users', { cache: 'no-store' });
       const data = await res.json();
-      if (data.success && Array.isArray(data.users) && data.users.length > 0) {
+      if (res.ok && data.success && Array.isArray(data.users)) {
         setRemoteUsers(data.users);
         if (refreshUsers) {
           refreshUsers(data.users);
         }
+        return data.users;
       }
     } catch (e) {
       console.warn('Failed to load active staff accounts on login page:', e);
     } finally {
       setIsLoadingStaff(false);
     }
+    return [];
   };
 
   useEffect(() => {
     loadStaffAccounts();
+    refreshBranches();
   }, []);
 
-  // Available staff accounts & branches (merging initial, context, and live server state)
+  // Available staff accounts (prioritise live DB state; fallback to INITIAL_USERS only before load)
   const availableUsers = useMemo(() => {
     const map = new Map<string, UserProfile>();
-    INITIAL_USERS.forEach(u => {
-      map.set(u.email.toLowerCase().trim(), u);
-    });
-    if (Array.isArray(users)) {
+    if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
+      remoteUsers.forEach(u => {
+        map.set(u.email.toLowerCase().trim(), u);
+      });
+    } else if (Array.isArray(users) && users.length > 0) {
       users.forEach(u => {
         map.set(u.email.toLowerCase().trim(), u);
       });
-    }
-    if (Array.isArray(remoteUsers)) {
-      remoteUsers.forEach(u => {
+    } else {
+      INITIAL_USERS.forEach(u => {
         map.set(u.email.toLowerCase().trim(), u);
       });
     }
@@ -206,30 +209,27 @@ export const LoginPage: React.FC = () => {
     const clean = inputEmail.trim().toLowerCase();
     const cleanNorm = clean.replace(/yy+/g, 'y');
     let currentList = availableUsers;
-    let found = currentList.find(u => {
+
+    try {
+      const [usersFetch] = await Promise.all([
+        fetch('/api/users', { cache: 'no-store' }),
+        refreshBranches()
+      ]);
+      const data = await usersFetch.json();
+      if (usersFetch.ok && data.success && Array.isArray(data.users)) {
+        setRemoteUsers(data.users);
+        if (refreshUsers) refreshUsers(data.users);
+        currentList = data.users;
+      }
+    } catch (e) {
+      console.warn('Live user auth check failed:', e);
+    }
+
+    const found = currentList.find((u: UserProfile) => {
       const uEmail = u.email.trim().toLowerCase();
       const uNorm = uEmail.replace(/yy+/g, 'y');
       return (uEmail === clean || uNorm === cleanNorm) && u.password === inputPass;
     });
-
-    if (!found) {
-      try {
-        const res = await fetch('/api/users');
-        const data = await res.json();
-        if (data.success && Array.isArray(data.users)) {
-          setRemoteUsers(data.users);
-          if (refreshUsers) refreshUsers(data.users);
-          currentList = data.users;
-          found = currentList.find((u: UserProfile) => {
-            const uEmail = u.email.trim().toLowerCase();
-            const uNorm = uEmail.replace(/yy+/g, 'y');
-            return (uEmail === clean || uNorm === cleanNorm) && u.password === inputPass;
-          });
-        }
-      } catch (e) {
-        console.warn('Live user auth check failed:', e);
-      }
-    }
 
     setIsSubmitting(false);
 
@@ -276,7 +276,7 @@ export const LoginPage: React.FC = () => {
     if (!pendingUser) return;
     setIsSubmitting(true);
     setTimeout(() => {
-      login(pendingUser.email, pendingUser.pass, branch.id);
+      login(pendingUser.email, pendingUser.pass, branch.id, pendingUser.user);
       setIsSubmitting(false);
     }, 250);
   };
@@ -319,7 +319,7 @@ export const LoginPage: React.FC = () => {
     if (!found) {
       try {
         setIsResetting(true);
-        const res = await fetch('/api/users');
+        const res = await fetch('/api/users', { cache: 'no-store' });
         const data = await res.json();
         setIsResetting(false);
         if (data.success && Array.isArray(data.users)) {
