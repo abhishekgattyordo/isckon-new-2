@@ -1,5 +1,6 @@
 import { Branch } from '../../types';
 import { requireDatabase, handlePrismaError, isDbUnreachableError } from '../prisma';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 let branchSchemaChecked = false;
 
@@ -173,25 +174,36 @@ export async function updateBranch(id: string, updates: Partial<Branch>): Promis
   }
 }
 
-export async function deleteBranch(id: string): Promise<boolean> {
+export async function deleteBranch(id: string, deletedBy = 'System User'): Promise<boolean> {
   try {
     const db = requireDatabase();
     await ensureBranchSchema();
+    await ensureRecycleBinSchema(db);
 
-    const total = await db.branch.count();
-    if (total <= 1) {
-      const err: any = new Error('Cannot delete the only remaining branch.');
-      err.status = 400;
-      throw err;
-    }
+    return await db.$transaction(async tx => {
+      const total = await tx.branch.count();
+      if (total <= 1) {
+        const err: any = new Error('Cannot delete the only remaining branch.');
+        err.status = 400;
+        throw err;
+      }
 
-    const existing = await db.branch.findUnique({ where: { id } });
-    if (!existing) {
-      return false;
-    }
+      const existing = await tx.branch.findUnique({ where: { id } });
+      if (!existing) {
+        return false;
+      }
 
-    await db.branch.delete({ where: { id } });
-    return true;
+      await archiveToRecycleBin(tx, {
+        entityType: 'branch',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: mapPrismaBranch(existing),
+        deletedBy,
+      });
+
+      await tx.branch.delete({ where: { id } });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('deleteBranch', error);
   }

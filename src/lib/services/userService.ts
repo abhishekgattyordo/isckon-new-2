@@ -1,6 +1,7 @@
 import { requireDatabase, handlePrismaError, isDbUnreachableError } from '../prisma';
 import { hashPassword, isPasswordHashed, verifyPassword } from '../passwordUtils';
 import { UserProfile } from '../../types';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 export type PublicUserProfile = Omit<UserProfile, 'password'>;
 
@@ -351,19 +352,38 @@ export async function softDeleteUserService(id: string, deletedBy = 'System User
   try {
     const db = requireDatabase();
     await ensureUserSchema();
+    await ensureRecycleBinSchema(db);
 
-    const existing = await db.user.findUnique({ where: { id } });
-    if (!existing) return false;
+    return await db.$transaction(async tx => {
+      const existing = await tx.user.findUnique({ where: { id } });
+      if (!existing) return false;
 
-    await db.user.update({
-      where: { id },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
+      const now = new Date();
+      await archiveToRecycleBin(tx, {
+        entityType: 'user',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: {
+          ...mapPrismaUser(existing),
+          password: existing.password,
+          isDeleted: true,
+          deletedAt: now.toISOString(),
+          deletedBy,
+        },
         deletedBy,
-      },
+        deletedAt: now,
+      });
+
+      await tx.user.update({
+        where: { id },
+        data: {
+          isDeleted: true,
+          deletedAt: now,
+          deletedBy,
+        },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('softDeleteUserService', error);
   }
@@ -373,19 +393,26 @@ export async function restoreUserService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
     await ensureUserSchema();
+    await ensureRecycleBinSchema(db);
 
-    const existing = await db.user.findUnique({ where: { id } });
-    if (!existing) return false;
+    return await db.$transaction(async tx => {
+      const existing = await tx.user.findUnique({ where: { id } });
+      if (!existing) return false;
 
-    await db.user.update({
-      where: { id },
-      data: {
-        isDeleted: false,
-        deletedAt: null,
-        deletedBy: null,
-      },
+      await tx.user.update({
+        where: { id },
+        data: {
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null,
+        },
+      });
+
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'user', entityId: id },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('restoreUserService', error);
   }
@@ -395,12 +422,23 @@ export async function permanentDeleteUserService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
     await ensureUserSchema();
+    await ensureRecycleBinSchema(db);
 
-    const existing = await db.user.findUnique({ where: { id } });
-    if (!existing) return false;
+    return await db.$transaction(async tx => {
+      const existing = await tx.user.findUnique({ where: { id } });
+      const binEntry = await tx.recycleBin.findFirst({
+        where: { entityType: 'user', entityId: id },
+      });
+      if (!existing && !binEntry) return false;
 
-    await db.user.delete({ where: { id } });
-    return true;
+      if (existing) {
+        await tx.user.delete({ where: { id } });
+      }
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'user', entityId: id },
+      });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('permanentDeleteUserService', error);
   }

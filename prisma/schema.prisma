@@ -95,10 +95,23 @@ model WarehouseZone {
   currentOccupancyPercent Int     @default(0) @map("current_occupancy_percent")
   managerInCharge         String? @map("manager_in_charge")
   securityLevel           String? @default("Standard") @map("security_level")
+  warehouseName           String? @map("warehouse_name")
+  tempType                String? @default("ambient") @map("temp_type")
+  aislesCount             Int?    @default(4) @map("aisles_count")
+  shelvesPerAisle         Int?    @default(4) @map("shelves_per_aisle")
+  location                String?
   branchId                String? @map("branch_id")
   branchName              String? @map("branch_name")
 
   @@map("warehouse_zones")
+}
+
+model CodeSequence {
+  key        String   @id
+  lastNumber Int      @default(0) @map("last_number")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("code_sequences")
 }
 
 model MaterialInwardNote {
@@ -216,12 +229,15 @@ model EventStall {
   id             String     @id
   eventId        String     @map("event_id")
   stallName      String     @map("stall_name")
+  managerId      String?    @map("manager_id")
   managerName    String     @map("manager_name")
   managerContact String     @map("manager_contact")
   managerEmail   String     @map("manager_email")
   locationSpot   String?    @map("location_spot")
   event          SalesEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
+  @@index([managerId])
+  @@index([managerEmail])
   @@map("event_stalls")
 }
 
@@ -241,9 +257,13 @@ model EventAllocation {
   stallMemberPurchasePrice Float?   @map("stall_member_purchase_price")
   stallId                  String?  @map("stall_id")
   stallName                String?  @map("stall_name")
+  managerId                String?  @map("manager_id")
   managerEmail             String?  @map("manager_email")
   createdAt                DateTime @default(now()) @map("created_at")
 
+  @@index([eventId])
+  @@index([stallId])
+  @@index([managerId])
   @@map("event_allocations")
 }
 
@@ -290,12 +310,14 @@ model InventoryBatch {
   sellingPrice      Float    @map("selling_price")
   totalQuantity     Int      @map("total_quantity")
   remainingQuantity Int      @map("remaining_quantity")
+  warehouseZone     String?  @map("warehouse_zone")
   status            String   @default("in_stock")
   grnNumber         String?  @map("grn_number")
   branchId          String?  @map("branch_id")
   branchName        String?  @map("branch_name")
   createdAt         DateTime @default(now()) @map("created_at")
 
+  @@index([sku, warehouseZone])
   @@map("inventory_batches")
 }
 
@@ -423,3 +445,18 @@ model SalesTag {
 
   @@map("sales_tags")
 }
+
+model RecycleBin {
+  id          String   @id @default(uuid())
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  entityName  String   @map("entity_name")
+  deletedData Json     @map("deleted_data")
+  deletedBy   String   @map("deleted_by")
+  deletedAt   DateTime @default(now()) @map("deleted_at")
+
+  @@unique([entityType, entityId])
+  @@index([entityType, deletedAt])
+  @@map("recycle_bin")
+}
+

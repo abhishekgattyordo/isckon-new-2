@@ -2,6 +2,10 @@ import { requireDatabase, isDbUnreachableError, handlePrismaError } from '../pri
 import { Product } from '../../types';
 import { generateEan13Barcode } from '../barcodeUtils';
 import { getEventAllocations } from './eventService';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
+import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
+import { mapPrismaZone } from './zoneService';
+import { findZoneForReference } from '../warehouseUtils';
 
 let productSchemaEnsured = false;
 
@@ -36,7 +40,9 @@ export interface ProductQueryOptions {
   search?: string;
   page?: number;
   limit?: number;
+  userId?: string;
   userEmail?: string;
+  userRole?: string;
   stallId?: string;
   eventId?: string;
 }
@@ -106,62 +112,83 @@ function mapPrismaProduct(p: any, batchInfo?: { price: number; batchNo: string }
 
 async function filterByStallManifest(
   prods: Product[],
-  opts: { userEmail?: string; stallId?: string; eventId?: string }
+  opts: { userId?: string; userEmail?: string; userRole?: string; stallId?: string; eventId?: string }
 ): Promise<Product[]> {
-  const { userEmail, stallId, eventId } = opts;
-  if (!userEmail && !stallId && !eventId) {
+  const { userId, userEmail, userRole, stallId, eventId } = opts;
+  if (!userId && !userEmail && !stallId && !eventId) {
     return prods;
   }
 
-  const isSuperAdminEmail = userEmail && (
-    userEmail.toLowerCase().includes('admin') ||
-    userEmail.toLowerCase() === 'abhishekgatty80@gmail.com' ||
-    userEmail.toLowerCase() === 'abhishekgatty1@gmail.com' ||
-    userEmail.toLowerCase() === 'abhishekgatty58@gmail.com'
+  let effectiveRole = userRole;
+  const db = requireDatabase();
+  if (!effectiveRole && (userId || userEmail)) {
+    const cleanEmail = (userEmail || '').trim().toLowerCase();
+    const dbUser = await db.user.findFirst({
+      where: {
+        isDeleted: false,
+        ...(userId ? { id: userId } : { email: { equals: cleanEmail, mode: 'insensitive' } }),
+      },
+      select: { role: true },
+    });
+    effectiveRole = dbUser?.role;
+  }
+
+  const normRole = (effectiveRole || '').toLowerCase().trim();
+  const isAdmin =
+    normRole === 'super admin' ||
+    normRole === 'administrator' ||
+    normRole === 'system admin' ||
+    normRole === 'branch admin' ||
+    normRole === 'store manager';
+  const isEventStaff =
+    normRole === 'event staff / stall manager' ||
+    normRole === 'event staff' ||
+    normRole === 'stall manager' ||
+    normRole.includes('event staff') ||
+    normRole.includes('stall manager');
+
+  if ((isAdmin || !isEventStaff) && !stallId) {
+    return prods;
+  }
+
+  const targetAllocations = await getEventAllocations(
+    eventId,
+    { userId, email: userEmail, role: effectiveRole },
+    undefined,
+    stallId
   );
 
-  if (isSuperAdminEmail && !stallId) {
-    return prods;
-  }
-
-  const allAllocations = await getEventAllocations(eventId);
-  let targetAllocations = allAllocations;
-
-  if (stallId) {
-    targetAllocations = targetAllocations.filter(a => a.stallId === stallId);
-  } else if (userEmail) {
-    const emailNorm = userEmail.toLowerCase().trim();
-    targetAllocations = targetAllocations.filter(a => (a.managerEmail || '').toLowerCase().trim() === emailNorm);
-  }
-
-  if (stallId || (userEmail && !isSuperAdminEmail)) {
+  if (stallId || isEventStaff) {
     if (!targetAllocations || targetAllocations.length === 0) {
       return [];
     }
 
-    const allocSkuMap = new Map<string, typeof targetAllocations[0]>();
-    for (const a of targetAllocations) {
-      const normSku = (a.sku || '').trim().toUpperCase();
-      allocSkuMap.set(normSku, a);
+    const prodBySku = new Map<string, Product>();
+    for (const p of prods) {
+      if (p.sku) prodBySku.set(p.sku.trim().toUpperCase(), p);
     }
 
-    return prods
-      .filter(p => {
-        const normSku = (p.sku || '').trim().toUpperCase();
-        const alloc = allocSkuMap.get(normSku);
-        if (!alloc) return false;
-        const remaining = Math.max(0, Number(alloc.allocatedQty) - Number(alloc.soldQty || 0) - Number(alloc.damagedQty || 0));
-        return remaining > 0;
-      })
-      .map(p => {
-        const normSku = (p.sku || '').trim().toUpperCase();
-        const alloc = allocSkuMap.get(normSku)!;
-        const remaining = Math.max(0, Number(alloc.allocatedQty) - Number(alloc.soldQty || 0) - Number(alloc.damagedQty || 0));
-        return {
-          ...p,
+    const result: Product[] = [];
+    const seenSkus = new Set<string>();
+
+    for (const alloc of targetAllocations) {
+      const remaining = Math.max(
+        0,
+        Number(alloc.allocatedQty) - Number(alloc.soldQty || 0) - Number(alloc.damagedQty || 0) - Number(alloc.returnedQty || 0)
+      );
+      if (remaining <= 0) continue;
+
+      const normSku = (alloc.sku || '').trim().toUpperCase();
+      if (!normSku || seenSkus.has(normSku)) continue;
+      seenSkus.add(normSku);
+
+      const base = prodBySku.get(normSku);
+      if (base) {
+        result.push({
+          ...base,
           stock: remaining,
-          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : p.warehouseZone,
-          price: alloc.price && Number(alloc.price) > 0 ? Number(alloc.price) : p.price,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : base.warehouseZone,
+          price: alloc.price && Number(alloc.price) > 0 ? Number(alloc.price) : base.price,
           stallAllocation: {
             stallId: alloc.stallId,
             stallName: alloc.stallName,
@@ -169,8 +196,38 @@ async function filterByStallManifest(
             soldQty: Number(alloc.soldQty || 0),
             remainingQty: remaining,
           },
-        };
-      });
+        });
+      } else {
+        result.push({
+          id: `alloc-prod-${alloc.id}`,
+          sku: alloc.sku,
+          name: alloc.productName,
+          category: alloc.category || 'Books',
+          price: Number(alloc.price || 0),
+          cost: 0,
+          taxRate: alloc.taxRate,
+          stock: remaining,
+          minStock: 0,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : 'Event Stall',
+          batchNo: '',
+          barcode: alloc.productBarcode || '',
+          imageUrl: alloc.productImageUrl || '',
+          status: remaining > 0 ? 'in_stock' : 'out_of_stock',
+          lastUpdated: new Date().toISOString(),
+          supplier: '',
+          rating: 5,
+          stallAllocation: {
+            stallId: alloc.stallId,
+            stallName: alloc.stallName,
+            allocatedQty: Number(alloc.allocatedQty),
+            soldQty: Number(alloc.soldQty || 0),
+            remainingQty: remaining,
+          },
+        });
+      }
+    }
+
+    return result;
   }
 
   return prods;
@@ -186,7 +243,9 @@ export async function getProducts(
   let page = 1;
   let limit = 1000;
   let isPaginatedRequest = false;
+  let userId: string | undefined;
   let userEmail: string | undefined;
+  let userRole: string | undefined;
   let stallId: string | undefined;
   let eventId: string | undefined;
 
@@ -197,7 +256,9 @@ export async function getProducts(
     page = includeDeletedOrOpts.page ?? 1;
     limit = includeDeletedOrOpts.limit ?? 20;
     isPaginatedRequest = true;
+    userId = includeDeletedOrOpts.userId;
     userEmail = includeDeletedOrOpts.userEmail;
+    userRole = includeDeletedOrOpts.userRole;
     stallId = includeDeletedOrOpts.stallId;
     eventId = includeDeletedOrOpts.eventId;
   } else {
@@ -208,9 +269,11 @@ export async function getProducts(
   try {
     const db = requireDatabase();
     await ensureProductSchema();
+    await ensureBatchSchema(db);
 
+    const isStallScopedQuery = Boolean(stallId || eventId || (userRole && userRole.toLowerCase().includes('event staff')) || (userRole && userRole.toLowerCase().includes('stall manager')));
     const whereClause: any = includeDeleted ? {} : { isDeleted: false };
-    if (branchId && branchId !== '*') {
+    if (!isStallScopedQuery && !isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
@@ -241,8 +304,8 @@ export async function getProducts(
     const dbProducts = await db.product.findMany({
       where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
       orderBy: { lastUpdated: 'desc' },
-      skip: isPaginatedRequest ? skip : undefined,
-      take: isPaginatedRequest ? limit : undefined,
+      skip: isPaginatedRequest && !isStallScopedQuery ? skip : undefined,
+      take: isPaginatedRequest && !isStallScopedQuery ? limit : undefined,
     });
 
     const fifoPriceMap = new Map<string, { price: number; batchNo: string }>();
@@ -262,11 +325,11 @@ export async function getProducts(
       return mapPrismaProduct(p, fifoPriceMap.get(normSku));
     });
 
-    const filtered = await filterByStallManifest(mapped, { userEmail, stallId, eventId });
+    const filtered = await filterByStallManifest(mapped, { userId, userEmail, userRole, stallId, eventId });
 
-    const finalTotal = isPaginatedRequest ? (stallId || userEmail ? filtered.length : totalCount) : filtered.length;
+    const finalTotal = isPaginatedRequest ? (isStallScopedQuery ? filtered.length : totalCount) : filtered.length;
     const totalPages = Math.ceil(finalTotal / limit) || 1;
-    const resultProds = isPaginatedRequest && (stallId || userEmail) ? filtered.slice((page - 1) * limit, page * limit) : filtered;
+    const resultProds = isPaginatedRequest && isStallScopedQuery ? filtered.slice((page - 1) * limit, page * limit) : filtered;
 
     if (isPaginatedRequest) {
       return {
@@ -324,15 +387,24 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
     : `BAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
   const productId = `prod-${Date.now()}`;
-  const branchId = prodData.branchId || 'branch-mayapur-hq';
-  const branchName = prodData.branchName || 'Mayapur HQ Central';
+  const rawBranchId = !isGlobalBranchFilter(prodData.branchId) ? prodData.branchId : undefined;
+  const rawBranchName = !isGlobalBranchFilter(prodData.branchId) ? prodData.branchName : undefined;
   const tags = Array.isArray(prodData.tags) ? prodData.tags.map(String) : [];
 
   try {
     const db = requireDatabase();
     await ensureProductSchema();
+    await ensureBatchSchema(db);
 
     const dbProd = await db.$transaction(async tx => {
+      const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+      const allZones = dbZones.map(mapPrismaZone);
+      const resolvedZone = findZoneForReference(prodData.warehouseZone, allZones, rawBranchId);
+      const canonicalZone = resolvedZone?.code || prodData.warehouseZone || allZones[0]?.code || 'Zone A';
+
+      const branchId = rawBranchId || resolvedZone?.branchId || 'branch-mayapur-hq';
+      const branchName = rawBranchName || resolvedZone?.branchName || 'Mayapur HQ Central';
+
       const created = await tx.product.create({
         data: {
           id: productId,
@@ -347,7 +419,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           hsnCode: prodData.hsnCode || null,
           stock: initialStock,
           minStock,
-          warehouseZone: prodData.warehouseZone,
+          warehouseZone: canonicalZone,
           batchNo: batchTag,
           barcode: autoBarcode,
           imageUrl: prodData.imageUrl,
@@ -374,6 +446,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           sellingPrice: Number(prodData.price) || 0,
           totalQuantity: initialStock,
           remainingQuantity: initialStock,
+          warehouseZone: canonicalZone,
           status: initialStock > 0 ? 'in_stock' : 'out_of_stock',
           branchId,
           branchName,
@@ -412,41 +485,67 @@ export async function updateProductService(id: string, updates: Partial<Product>
   try {
     const db = requireDatabase();
     await ensureProductSchema();
+    await ensureBatchSchema(db);
 
     const existing = await db.product.findUnique({ where: { id } });
     if (!existing) return null;
 
-    const updated = await db.product.update({
-      where: { id },
-      data: {
-        sku: updates.sku,
-        name: updates.name,
-        category: updates.category,
-        subcategory: updates.subcategory,
-        unit: updates.unit,
-        price: updates.price !== undefined ? Number(updates.price) : undefined,
-        cost: updates.cost !== undefined ? Number(updates.cost) : undefined,
-        taxRate: updates.taxRate !== undefined ? Number(updates.taxRate) : undefined,
-        hsnCode: updates.hsnCode,
-        stock: updates.stock !== undefined ? Number(updates.stock) : undefined,
-        minStock: updates.minStock !== undefined ? Number(updates.minStock) : undefined,
-        warehouseZone: updates.warehouseZone,
-        batchNo: updates.batchNo,
-        barcode: updates.barcode,
-        imageUrl: updates.imageUrl,
-        status: updates.status,
-        supplier: updates.supplier,
-        supplierId: updates.supplierId,
-        rating: updates.rating !== undefined ? Number(updates.rating) : undefined,
-        description: updates.description,
-        tags: updates.tags !== undefined ? (Array.isArray(updates.tags) ? updates.tags.map(String) : []) : undefined,
-        branchId: updates.branchId,
-        branchName: updates.branchName,
-        isDeleted: updates.isDeleted,
-        deletedAt: updates.deletedAt ? new Date(updates.deletedAt) : updates.deletedAt === null ? null : undefined,
-        deletedBy: updates.deletedBy,
-        lastUpdated: new Date(),
-      },
+    let canonicalZone = updates.warehouseZone;
+    if (updates.warehouseZone !== undefined) {
+      const dbZones = await db.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+      const allZones = dbZones.map(mapPrismaZone);
+      const resolvedZone = findZoneForReference(updates.warehouseZone, allZones, updates.branchId || existing.branchId);
+      if (resolvedZone) {
+        canonicalZone = resolvedZone.code;
+      }
+    }
+
+    const updated = await db.$transaction(async tx => {
+      const saved = await tx.product.update({
+        where: { id },
+        data: {
+          sku: updates.sku,
+          name: updates.name,
+          category: updates.category,
+          subcategory: updates.subcategory,
+          unit: updates.unit,
+          price: updates.price !== undefined ? Number(updates.price) : undefined,
+          cost: updates.cost !== undefined ? Number(updates.cost) : undefined,
+          taxRate: updates.taxRate !== undefined ? Number(updates.taxRate) : undefined,
+          hsnCode: updates.hsnCode,
+          stock: updates.stock !== undefined ? Number(updates.stock) : undefined,
+          minStock: updates.minStock !== undefined ? Number(updates.minStock) : undefined,
+          warehouseZone: canonicalZone,
+          batchNo: updates.batchNo,
+          barcode: updates.barcode,
+          imageUrl: updates.imageUrl,
+          status: updates.status,
+          supplier: updates.supplier,
+          supplierId: updates.supplierId,
+          rating: updates.rating !== undefined ? Number(updates.rating) : undefined,
+          description: updates.description,
+          tags: updates.tags !== undefined ? (Array.isArray(updates.tags) ? updates.tags.map(String) : []) : undefined,
+          branchId: updates.branchId && !isGlobalBranchFilter(updates.branchId) ? updates.branchId : undefined,
+          branchName: updates.branchId && !isGlobalBranchFilter(updates.branchId) ? updates.branchName : undefined,
+          isDeleted: updates.isDeleted,
+          deletedAt: updates.deletedAt ? new Date(updates.deletedAt) : updates.deletedAt === null ? null : undefined,
+          deletedBy: updates.deletedBy,
+          lastUpdated: new Date(),
+        },
+      });
+
+      if (canonicalZone) {
+        // Fill any batches for this SKU that don't yet have an explicit warehouseZone
+        await tx.inventoryBatch.updateMany({
+          where: {
+            sku: { equals: saved.sku, mode: 'insensitive' },
+            warehouseZone: null,
+          },
+          data: { warehouseZone: canonicalZone },
+        });
+      }
+
+      return saved;
     });
 
     return mapPrismaProduct(updated);
@@ -458,20 +557,38 @@ export async function updateProductService(id: string, updates: Partial<Product>
 export async function softDeleteProductService(id: string, deletedBy = 'System User'): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.product.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    const now = new Date();
-    await db.product.update({
-      where: { id },
-      data: {
-        isDeleted: true,
-        deletedAt: now,
+    return await db.$transaction(async tx => {
+      const existing = await tx.product.findUnique({ where: { id } });
+      if (!existing) return false;
+
+      const now = new Date();
+      await archiveToRecycleBin(tx, {
+        entityType: 'product',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: {
+          ...mapPrismaProduct(existing),
+          isDeleted: true,
+          deletedAt: now.toISOString(),
+          deletedBy,
+        },
         deletedBy,
-        lastUpdated: now,
-      },
+        deletedAt: now,
+      });
+
+      await tx.product.update({
+        where: { id },
+        data: {
+          isDeleted: true,
+          deletedAt: now,
+          deletedBy,
+          lastUpdated: now,
+        },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('softDeleteProductService', error);
   }
@@ -480,19 +597,27 @@ export async function softDeleteProductService(id: string, deletedBy = 'System U
 export async function restoreProductService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.product.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    await db.product.update({
-      where: { id },
-      data: {
-        isDeleted: false,
-        deletedAt: null,
-        deletedBy: null,
-        lastUpdated: new Date(),
-      },
+    return await db.$transaction(async tx => {
+      const existing = await tx.product.findUnique({ where: { id } });
+      if (!existing) return false;
+
+      await tx.product.update({
+        where: { id },
+        data: {
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null,
+          lastUpdated: new Date(),
+        },
+      });
+
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'product', entityId: id },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('restoreProductService', error);
   }
@@ -501,11 +626,23 @@ export async function restoreProductService(id: string): Promise<boolean> {
 export async function permanentDeleteProductService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.product.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    await db.product.delete({ where: { id } });
-    return true;
+    return await db.$transaction(async tx => {
+      const existing = await tx.product.findUnique({ where: { id } });
+      const binEntry = await tx.recycleBin.findFirst({
+        where: { entityType: 'product', entityId: id },
+      });
+      if (!existing && !binEntry) return false;
+
+      if (existing) {
+        await tx.product.delete({ where: { id } });
+      }
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'product', entityId: id },
+      });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('permanentDeleteProductService', error);
   }

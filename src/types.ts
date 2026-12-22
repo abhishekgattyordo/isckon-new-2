@@ -118,6 +118,7 @@ export interface InventoryBatch {
   sellingPrice: number;
   totalQuantity: number;
   remainingQuantity: number;
+  warehouseZone?: string;
   status: 'in_stock' | 'low_stock' | 'out_of_stock';
   grnNumber?: string;
   branchId?: string;
@@ -259,6 +260,7 @@ export interface EventStall {
   id: string;
   eventId?: string;
   stallName: string;
+  managerId?: string;
   managerName: string;
   managerContact: string;
   managerEmail: string;
@@ -348,10 +350,21 @@ export interface UserProfile {
   deletedBy?: string;
 }
 
-export type RecycleItemType = 'product' | 'user' | 'event' | 'inward' | 'order';
+export type RecycleItemType =
+  | 'warehouse'
+  | 'product'
+  | 'supplier'
+  | 'category'
+  | 'branch'
+  | 'sales_tag'
+  | 'user'
+  | 'event'
+  | 'inward'
+  | 'order';
 
 export interface RecycleBinItem {
   id: string;
+  recycleBinId?: string;
   type: RecycleItemType;
   name: string;
   codeOrSku: string;
@@ -404,7 +417,13 @@ export interface EventAllocation {
   stallMemberPurchasePrice?: number;
   stallId?: string;
   stallName?: string;
+  managerId?: string;
   managerEmail?: string;
+  productBarcode?: string;
+  productImageUrl?: string;
+  taxRate?: number;
+  eventName?: string;
+  eventStatus?: string;
 }
 
 export interface EventTransaction {

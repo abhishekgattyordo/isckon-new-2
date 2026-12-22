@@ -34,18 +34,26 @@ export function sanitizeDbErrorMessage(error: unknown): string {
 }
 
 export function resolveDatabaseUrl(): string | undefined {
+  const envFallback = process.env.DATABASE_URL?.trim();
   try {
     const envPath = path.join(process.cwd(), '.env');
     if (fs.existsSync(envPath)) {
       const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
-      if (Object.prototype.hasOwnProperty.call(parsed, 'DATABASE_URL')) {
-        return parsed.DATABASE_URL.trim();
+      const fileUrl = parsed.DATABASE_URL?.trim();
+      const isPlaceholder =
+        !fileUrl ||
+        fileUrl.includes('username:password@localhost');
+      if (!isPlaceholder) {
+        return fileUrl;
+      }
+      if (!envFallback && fileUrl) {
+        return fileUrl;
       }
     }
   } catch {
     // Fall back to process.env if .env cannot be read
   }
-  return process.env.DATABASE_URL?.trim();
+  return envFallback;
 }
 
 export function getDatabaseTargetInfo(): { configured: boolean; host: string; database: string } {

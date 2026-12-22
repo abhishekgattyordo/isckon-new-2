@@ -1,6 +1,10 @@
 import { requireDatabase, handlePrismaError } from '../prisma';
 import { MaterialInwardNote } from '../../types';
 import { generateEan13Barcode } from '../barcodeUtils';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
+import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
+import { mapPrismaZone } from './zoneService';
+import { findZoneForReference } from '../warehouseUtils';
 
 function mapInwardNote(n: any): MaterialInwardNote {
   return {
@@ -18,7 +22,7 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
   try {
     const db = requireDatabase();
     const whereClause: any = includeDeleted ? {} : { isDeleted: false };
-    if (branchId && branchId !== '*') {
+    if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
@@ -56,6 +60,21 @@ export async function getDeletedInwardNotes(): Promise<MaterialInwardNote[]> {
   }
 }
 
+async function resolveCanonicalWarehouseInTx(
+  tx: any,
+  warehouseRef?: string | null,
+  branchId?: string | null
+): Promise<{ code: string; branchId?: string; branchName?: string }> {
+  const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+  const allZones = dbZones.map(mapPrismaZone);
+  const resolved = findZoneForReference(warehouseRef, allZones, branchId);
+  return {
+    code: resolved?.code || (warehouseRef || '').trim() || allZones[0]?.code || 'Zone A',
+    branchId: resolved?.branchId,
+    branchName: resolved?.branchName,
+  };
+}
+
 async function applyInwardStockSideEffects(
   tx: any,
   note: {
@@ -74,6 +93,15 @@ async function applyInwardStockSideEffects(
     batchNo?: string | null;
   }>
 ) {
+  const zoneMeta = await resolveCanonicalWarehouseInTx(tx, note.warehouse, note.branchId);
+  const canonicalZoneCode = zoneMeta.code;
+  const resolvedBranchId = !isGlobalBranchFilter(note.branchId)
+    ? note.branchId!
+    : zoneMeta.branchId || 'branch-mayapur-hq';
+  const resolvedBranchName = (!isGlobalBranchFilter(note.branchId) && note.branchName)
+    ? note.branchName
+    : zoneMeta.branchName || 'Mayapur HQ Central';
+
   for (const item of items) {
     const barcodeVal = generateEan13Barcode(
       '890',
@@ -90,6 +118,9 @@ async function applyInwardStockSideEffects(
         status: newStock > (prod.minStock || 5) ? 'in_stock' : 'low_stock',
         lastUpdated: new Date(),
       };
+      if (prod.stock <= 0 || !prod.warehouseZone || prod.warehouseZone.trim() === '') {
+        productUpdates.warehouseZone = canonicalZoneCode;
+      }
       if (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) {
         productUpdates.barcode = barcodeVal;
       }
@@ -108,13 +139,13 @@ async function applyInwardStockSideEffects(
           cost: Number(item.unitCost) || 0,
           stock: Number(item.quantity),
           minStock: 5,
-          warehouseZone: note.warehouse || 'Zone A',
+          warehouseZone: canonicalZoneCode,
           batchNo: item.batchNo || '',
           barcode: barcodeVal,
           status: Number(item.quantity) > 5 ? 'in_stock' : 'low_stock',
           tags: [],
-          branchId: note.branchId || undefined,
-          branchName: note.branchName || undefined,
+          branchId: resolvedBranchId,
+          branchName: resolvedBranchName,
           isDeleted: false,
         },
       });
@@ -154,10 +185,11 @@ async function applyInwardStockSideEffects(
         sellingPrice: sellingPriceVal,
         totalQuantity: Number(item.quantity),
         remainingQuantity: Number(item.quantity),
+        warehouseZone: canonicalZoneCode,
         status: 'in_stock',
         grnNumber: note.grnNumber,
-        branchId: note.branchId || undefined,
-        branchName: note.branchName || undefined,
+        branchId: prod?.branchId || resolvedBranchId,
+        branchName: prod?.branchName || resolvedBranchName,
       },
     });
   }
@@ -223,7 +255,16 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
 
   try {
     const db = requireDatabase();
+    await ensureBatchSchema(db);
     const dbNote = await db.$transaction(async tx => {
+      const zoneMeta = await resolveCanonicalWarehouseInTx(tx, warehouse, noteData.branchId);
+      const effectiveBranchId = !isGlobalBranchFilter(noteData.branchId)
+        ? noteData.branchId
+        : zoneMeta.branchId || 'branch-mayapur-hq';
+      const effectiveBranchName = (!isGlobalBranchFilter(noteData.branchId) && noteData.branchName)
+        ? noteData.branchName
+        : zoneMeta.branchName || 'Mayapur HQ Central';
+
       const createdNote = await tx.materialInwardNote.create({
         data: {
           id: newNoteId,
@@ -231,15 +272,15 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
           poNumber,
           vendorName,
           invoiceDate,
-          warehouse,
+          warehouse: zoneMeta.code,
           status,
           totalValue: Number(totalValue),
           receivedBy: noteData.receivedBy || 'Store Staff',
           timestamp: noteData.timestamp || new Date().toISOString(),
           notes: noteData.notes,
           isDeleted: false,
-          branchId: noteData.branchId,
-          branchName: noteData.branchName,
+          branchId: effectiveBranchId,
+          branchName: effectiveBranchName,
           items: {
             create: cleanItems.map(item => ({
               sku: item.sku,
@@ -276,6 +317,7 @@ export async function updateInwardNoteService(
 ): Promise<MaterialInwardNote | null> {
   try {
     const db = requireDatabase();
+    await ensureBatchSchema(db);
     const dbNote = await db.$transaction(async tx => {
       const existing = await tx.materialInwardNote.findUnique({
         where: { id },
@@ -285,13 +327,18 @@ export async function updateInwardNoteService(
 
       const wasDraft = existing.status === 'draft';
       const nowCompleted = updates.status === 'completed';
+      let canonicalWarehouse = updates.warehouse;
+      if (updates.warehouse !== undefined) {
+        const zMeta = await resolveCanonicalWarehouseInTx(tx, updates.warehouse, existing.branchId);
+        canonicalWarehouse = zMeta.code;
+      }
 
       const updated = await tx.materialInwardNote.update({
         where: { id },
         data: {
           vendorName: updates.vendorName,
           poNumber: updates.poNumber,
-          warehouse: updates.warehouse,
+          warehouse: canonicalWarehouse,
           invoiceDate: updates.invoiceDate,
           status: updates.status,
           totalValue: updates.totalValue !== undefined ? Number(updates.totalValue) : undefined,
@@ -321,18 +368,40 @@ export async function updateInwardNoteService(
 export async function softDeleteInwardNoteService(id: string, deletedBy = 'System User'): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.materialInwardNote.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    await db.materialInwardNote.update({
-      where: { id },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
+    return await db.$transaction(async tx => {
+      const existing = await tx.materialInwardNote.findUnique({
+        where: { id },
+        include: { items: true },
+      });
+      if (!existing) return false;
+
+      const now = new Date();
+      await archiveToRecycleBin(tx, {
+        entityType: 'inward',
+        entityId: existing.id,
+        entityName: `GRN Note ${existing.grnNumber}`,
+        deletedData: {
+          ...mapInwardNote(existing),
+          isDeleted: true,
+          deletedAt: now.toISOString(),
+          deletedBy,
+        },
         deletedBy,
-      },
+        deletedAt: now,
+      });
+
+      await tx.materialInwardNote.update({
+        where: { id },
+        data: {
+          isDeleted: true,
+          deletedAt: now,
+          deletedBy,
+        },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('softDeleteInwardNoteService', error);
   }
@@ -341,18 +410,26 @@ export async function softDeleteInwardNoteService(id: string, deletedBy = 'Syste
 export async function restoreInwardNoteService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.materialInwardNote.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    await db.materialInwardNote.update({
-      where: { id },
-      data: {
-        isDeleted: false,
-        deletedAt: null,
-        deletedBy: null,
-      },
+    return await db.$transaction(async tx => {
+      const existing = await tx.materialInwardNote.findUnique({ where: { id } });
+      if (!existing) return false;
+
+      await tx.materialInwardNote.update({
+        where: { id },
+        data: {
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null,
+        },
+      });
+
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'inward', entityId: id },
+      });
+      return true;
     });
-    return true;
   } catch (error) {
     handlePrismaError('restoreInwardNoteService', error);
   }
@@ -361,11 +438,23 @@ export async function restoreInwardNoteService(id: string): Promise<boolean> {
 export async function permanentDeleteInwardNoteService(id: string): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.materialInwardNote.findUnique({ where: { id } });
-    if (!existing) return false;
+    await ensureRecycleBinSchema(db);
 
-    await db.materialInwardNote.delete({ where: { id } });
-    return true;
+    return await db.$transaction(async tx => {
+      const existing = await tx.materialInwardNote.findUnique({ where: { id } });
+      const binEntry = await tx.recycleBin.findFirst({
+        where: { entityType: 'inward', entityId: id },
+      });
+      if (!existing && !binEntry) return false;
+
+      if (existing) {
+        await tx.materialInwardNote.delete({ where: { id } });
+      }
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'inward', entityId: id },
+      });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('permanentDeleteInwardNoteService', error);
   }

@@ -38,7 +38,13 @@ import {
 } from 'lucide-react';
 import { ProductDetailModal } from '../products/ProductDetailModal';
 import { WarehouseZoneManagement } from '../settings/WarehouseZoneManagement';
-import { isProductInZone, calculateZoneStats } from '../../lib/warehouseUtils';
+import {
+  isProductInZone,
+  calculateZoneStats,
+  calculateOverallOccupancy,
+  findZoneForReference,
+  getProductStockInZone
+} from '../../lib/warehouseUtils';
 import { isBranchAdmin } from '../../lib/authUtils';
 import { BulkProductImportModal } from '../products/BulkProductImportModal';
 
@@ -112,18 +118,38 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
       return products;
     }
     if (!activeZone) return products;
-    return products.filter(p => isProductInZone(p, activeZone, zones));
-  }, [products, selectedZoneId, activeZone, zones]);
+    return products.filter(p => isProductInZone(p, activeZone, zones, batches));
+  }, [products, selectedZoneId, activeZone, zones, batches]);
 
-  // Valuation metrics across active scope
-  const totalCap = zones.reduce((acc, z) => acc + (z.capacity || 0), 0);
-  const totalOcc = zoneProducts.reduce((acc, p) => acc + (Number(p.stock) || 0), 0);
-  const overallPercent = totalCap > 0 ? Math.round((totalOcc / totalCap) * 100) : 0;
+  // Valuation & occupancy metrics across active scope (synchronized with batch-aware breakdown)
+  const occupancySummary = React.useMemo(
+    () => calculateOverallOccupancy(zones, products, batches),
+    [zones, products, batches]
+  );
+  const selectedZoneStats = React.useMemo(
+    () => (selectedZoneId !== 'all' && activeZone ? calculateZoneStats(activeZone, products, zones, batches) : null),
+    [selectedZoneId, activeZone, products, zones, batches]
+  );
+
+  const totalCap = selectedZoneId === 'all'
+    ? occupancySummary.totalCapacity
+    : (activeZone?.capacity || 0);
+  const totalOcc = selectedZoneId === 'all'
+    ? occupancySummary.totalUnitsStored
+    : (selectedZoneStats?.occupiedSlots ?? 0);
+  const overallPercent = selectedZoneId === 'all'
+    ? occupancySummary.overallOccupancyPercent
+    : (selectedZoneStats?.capacityPercent ?? 0);
+  const getProdQtyInScope = (p: Product) =>
+    selectedZoneId !== 'all' && activeZone
+      ? getProductStockInZone(p, activeZone, zones, batches)
+      : (Number(p.stock) || 0);
+
   const quarantineCount = zoneProducts.filter(p => p.status === 'out_of_stock' || (p.warehouseZone && p.warehouseZone.toLowerCase().includes('quarantine'))).length;
   
-  const totalInventoryCostBasis = zoneProducts.reduce((acc, p) => acc + (Number(p.cost || 0) * Number(p.stock || 0)), 0);
-  const totalInventoryRetailValue = zoneProducts.reduce((acc, p) => acc + (Number(p.price || 0) * Number(p.stock || 0)), 0);
-  const totalUnitsInStock = zoneProducts.reduce((acc, p) => acc + Number(p.stock || 0), 0);
+  const totalInventoryCostBasis = zoneProducts.reduce((acc, p) => acc + (Number(p.cost || 0) * getProdQtyInScope(p)), 0);
+  const totalInventoryRetailValue = zoneProducts.reduce((acc, p) => acc + (Number(p.price || 0) * getProdQtyInScope(p)), 0);
+  const totalUnitsInStock = zoneProducts.reduce((acc, p) => acc + getProdQtyInScope(p), 0);
 
   // Filter products by search query and status
   const filteredZoneProducts = zoneProducts.filter(p => {
@@ -207,9 +233,15 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
   const handleOpenTransferModal = (prefillProd?: Product) => {
     const prod = prefillProd || products[0];
     if (!prod) return;
+    const fromCode =
+      (selectedZoneId !== 'all' ? activeZone?.code : undefined) ||
+      findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code ||
+      activeZone?.code ||
+      prod.warehouseZone ||
+      '';
     setTransferSku(prod.sku);
-    setTransferFromZone(prod.warehouseZone || (activeZone?.name || ''));
-    setTransferToZone(zones.find(z => z.name !== prod.warehouseZone)?.name || '');
+    setTransferFromZone(fromCode);
+    setTransferToZone(zones.find(z => z.code !== fromCode)?.code || '');
     setTransferBatchNo(prod.batchNo || '');
     setTransferQty(1);
     setTransferRefNo('');
@@ -219,8 +251,14 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
   const handleOpenAdjustModal = (prefillProd?: Product) => {
     const prod = prefillProd || products[0];
     if (!prod) return;
+    const zoneCode =
+      (selectedZoneId !== 'all' ? activeZone?.code : undefined) ||
+      findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code ||
+      activeZone?.code ||
+      prod.warehouseZone ||
+      '';
     setAdjustSku(prod.sku);
-    setAdjustZone(prod.warehouseZone || (activeZone?.name || ''));
+    setAdjustZone(zoneCode);
     setAdjustBatchNo(prod.batchNo || '');
     setAdjustQtyDelta(1);
     setAdjustType('deduct');
@@ -229,10 +267,10 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
     setIsAdjustModalOpen(true);
   };
 
-  const handleTransferSubmit = (e: React.FormEvent) => {
+  const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!transferSku || !transferFromZone || !transferToZone || transferQty <= 0) return;
-    transferStock(
+    await transferStock(
       transferSku,
       transferFromZone,
       transferToZone,
@@ -243,11 +281,11 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
     setIsTransferModalOpen(false);
   };
 
-  const handleAdjustSubmit = (e: React.FormEvent) => {
+  const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustSku || !adjustZone || adjustQtyDelta <= 0) return;
     const signedDelta = adjustType === 'add' ? adjustQtyDelta : -adjustQtyDelta;
-    adjustStock(
+    await adjustStock(
       adjustSku,
       adjustZone,
       signedDelta,
@@ -474,7 +512,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                   occupiedSlots: zoneOccupancy,
                   skuCount: zoneActiveSKUs,
                   capacityPercent: occPct
-                } = calculateZoneStats(zone, products, zones);
+                } = calculateZoneStats(zone, products, zones, batches);
 
                 let borderColor = 'border-slate-200 dark:border-slate-800';
                 let bgStyle = 'bg-white dark:bg-slate-900';
@@ -747,9 +785,9 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
 
                             <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] font-mono">
                               <div>
-                                <span className="text-slate-400 block text-[10px]">CURRENT STOCK</span>
+                                <span className="text-slate-400 block text-[10px]">{selectedZoneId === 'all' ? 'CURRENT STOCK' : 'ZONE STOCK'}</span>
                                 <strong className="text-xs font-bold text-slate-900 dark:text-white">
-                                  {prod.stock} Units
+                                  {getProdQtyInScope(prod)} Units
                                 </strong>
                               </div>
                               <div>
@@ -767,7 +805,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               <div>
                                 <span className="text-slate-400 block text-[10px]">BATCH VALUE</span>
                                 <span className="text-slate-800 dark:text-slate-200 font-bold">
-                                  ₹{((prod.price || 0) * (prod.stock || 0)).toLocaleString()}
+                                  ₹{((prod.price || 0) * getProdQtyInScope(prod)).toLocaleString()}
                                 </span>
                               </div>
                             </div>
@@ -872,10 +910,12 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               </span>
                             </td>
                             <td className="p-3.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                              {activeZone?.code}
+                              {selectedZoneId !== 'all'
+                                ? activeZone?.code
+                                : (findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code || prod.warehouseZone || activeZone?.code)}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-                              {prod.stock} Units
+                              {getProdQtyInScope(prod)} Units
                             </td>
                             <td className="p-3.5 text-right font-mono text-slate-600 dark:text-slate-400">
                               ₹{prod.cost}
@@ -884,7 +924,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               ₹{prod.price}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-purple-600 dark:text-purple-400">
-                              ₹{((prod.price || 0) * (prod.stock || 0)).toLocaleString()}
+                              ₹{((prod.price || 0) * getProdQtyInScope(prod)).toLocaleString()}
                             </td>
                             <td className="p-3.5">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
@@ -1311,7 +1351,9 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                     setTransferSku(sku);
                     const prod = products.find(p => p.sku === sku);
                     if (prod) {
-                      setTransferFromZone(prod.warehouseZone || '');
+                      const resolvedCode = findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code || prod.warehouseZone || '';
+                      setTransferFromZone(resolvedCode);
+                      setTransferToZone(zones.find(z => z.code !== resolvedCode)?.code || '');
                       setTransferBatchNo(prod.batchNo || '');
                     }
                   }}
@@ -1319,7 +1361,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                 >
                   {products.map(p => (
                     <option key={p.id} value={p.sku}>
-                      {p.name} ({p.sku}) — Zone: {(p.warehouseZone || '').split('—')[0]} ({p.stock} Units)
+                      {p.name} ({p.sku}) — Zone: {findZoneForReference(p.warehouseZone, zones, p.branchId)?.code || (p.warehouseZone || '').split('—')[0]} ({p.stock} Units)
                     </option>
                   ))}
                 </select>
@@ -1331,22 +1373,27 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                   <input
                     type="text"
                     readOnly
-                    value={transferFromZone}
+                    value={
+                      (() => {
+                        const z = findZoneForReference(transferFromZone, zones);
+                        return z ? `${z.code} • ${z.name}` : transferFromZone;
+                      })()
+                    }
                     className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 font-semibold focus:outline-none truncate"
                   />
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">To Destination Zone</label>
                   <select
-                    value={transferToZone}
+                    value={findZoneForReference(transferToZone, zones)?.code || transferToZone}
                     onChange={e => setTransferToZone(e.target.value)}
                     className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                   >
                     {zones
-                      .filter(z => z.name !== transferFromZone)
+                      .filter(z => z.code !== (findZoneForReference(transferFromZone, zones)?.code || transferFromZone))
                       .map(z => (
-                        <option key={z.id} value={z.name}>
-                          {(z.name || '').split('—')[0]}
+                        <option key={z.id} value={z.code}>
+                          {z.code} • {z.name}
                         </option>
                       ))}
                   </select>
@@ -1438,7 +1485,8 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                     setAdjustSku(sku);
                     const prod = products.find(p => p.sku === sku);
                     if (prod) {
-                      setAdjustZone(prod.warehouseZone || '');
+                      const resolvedCode = findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code || prod.warehouseZone || '';
+                      setAdjustZone(resolvedCode);
                       setAdjustBatchNo(prod.batchNo || '');
                     }
                   }}
@@ -1446,7 +1494,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                 >
                   {products.map(p => (
                     <option key={p.id} value={p.sku}>
-                      {p.name} ({p.sku}) — Zone: {(p.warehouseZone || '').split('—')[0]} ({p.stock} Units)
+                      {p.name} ({p.sku}) — Zone: {findZoneForReference(p.warehouseZone, zones, p.branchId)?.code || (p.warehouseZone || '').split('—')[0]} ({p.stock} Units)
                     </option>
                   ))}
                 </select>
@@ -1456,13 +1504,13 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Zone</label>
                   <select
-                    value={adjustZone}
+                    value={findZoneForReference(adjustZone, zones)?.code || adjustZone}
                     onChange={e => setAdjustZone(e.target.value)}
                     className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                   >
                     {zones.map(z => (
-                      <option key={z.id} value={z.name}>
-                        {(z.name || '').split('—')[0]}
+                      <option key={z.id} value={z.code}>
+                        {z.code} • {z.name}
                       </option>
                     ))}
                   </select>

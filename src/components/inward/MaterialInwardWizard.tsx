@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useERP } from '@/context/ERPContext';
+import { findZoneForReference } from '@/lib/warehouseUtils';
 import { InwardItem, MaterialInwardNote, Supplier, SupplierPaymentTerms } from '@/types';
 import { BarcodeView } from '../barcode/BarcodeView';
 import { DynamicShipmentItemsTable } from './DynamicShipmentItemsTable';
@@ -74,8 +75,14 @@ export const MaterialInwardWizard: React.FC = () => {
   const [vendorName, setVendorName] = useState('');
   const [poNumber, setPoNumber] = useState(() => `PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
-  const [selectedZone, setSelectedZone] = useState(zones[0]?.name || 'Zone A — Main Retail Floor');
+  const [selectedZone, setSelectedZone] = useState(zones[0]?.code || '');
   const [grnNotes, setGrnNotes] = useState('');
+
+  useEffect(() => {
+    if (zones.length > 0 && (!selectedZone || !findZoneForReference(selectedZone, zones, currentBranch?.id))) {
+      setSelectedZone(zones[0].code);
+    }
+  }, [zones, selectedZone, currentBranch?.id]);
 
   // Supplier Dropdown & Inline "+ Add Supplier" Modal States
   const [supplierSearchQuery, setSupplierSearchQuery] = useState('');
@@ -105,12 +112,16 @@ export const MaterialInwardWizard: React.FC = () => {
         n.poNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
         n.warehouse.toLowerCase().includes(searchQuery.toLowerCase());
 
-      const matchesZone = zoneFilter === 'all' || n.warehouse === zoneFilter;
+      const resolvedNoteZone = findZoneForReference(n.warehouse, zones, n.branchId);
+      const matchesZone =
+        zoneFilter === 'all' ||
+        resolvedNoteZone?.code === zoneFilter ||
+        n.warehouse === zoneFilter;
       const matchesStatus = statusFilter === 'all' || n.status === statusFilter;
 
       return matchesSearch && matchesZone && matchesStatus;
     });
-  }, [inwardNotes, searchQuery, zoneFilter, statusFilter]);
+  }, [inwardNotes, searchQuery, zoneFilter, statusFilter, zones]);
 
   const totalPages = Math.ceil(filteredGrns.length / rowsPerPage) || 1;
   const paginatedGrns = filteredGrns.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage);
@@ -138,12 +149,17 @@ export const MaterialInwardWizard: React.FC = () => {
     setIsSubmitting(true);
     try {
       const draftGrnNo = editingDraftGrnNumber || `GRN-DRAFT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      const resolvedZoneCode =
+        findZoneForReference(selectedZone, zones, currentBranch?.id)?.code ||
+        selectedZone ||
+        zones[0]?.code ||
+        'ZA-01';
       const draftPayload = {
         grnNumber: draftGrnNo,
         poNumber: poNumber.trim() || `PO-DRAFT-${Math.floor(100 + Math.random() * 900)}`,
         vendorName: vendorName.trim() || 'Draft Supplier',
         invoiceDate: invoiceDate || new Date().toISOString().slice(0, 10),
-        warehouse: selectedZone || zones[0]?.name || 'Zone A — Main Retail Floor',
+        warehouse: resolvedZoneCode,
         branchId: currentBranch?.id || 'branch-mayapur-hq',
         branchName: currentBranch?.name || 'Mayapur HQ Central',
         items: items,
@@ -176,7 +192,12 @@ export const MaterialInwardWizard: React.FC = () => {
     setVendorName(note.vendorName || '');
     setPoNumber(note.poNumber || '');
     setInvoiceDate(note.invoiceDate || new Date().toISOString().slice(0, 10));
-    setSelectedZone(note.warehouse || zones[0]?.name || 'Zone A — Main Retail Floor');
+    setSelectedZone(
+      findZoneForReference(note.warehouse, zones, note.branchId)?.code ||
+      note.warehouse ||
+      zones[0]?.code ||
+      'ZA-01'
+    );
     setGrnNotes(note.notes || '');
     setItems(note.items || []);
     setStep(note.items && note.items.length > 0 ? 2 : 1);
@@ -205,12 +226,18 @@ export const MaterialInwardWizard: React.FC = () => {
       const grnNo = `GRN-${currentBranch?.code || 'HQ'}-2026-${Math.floor(1000 + Math.random() * 9000)}`;
       setGeneratedGrnNumber(grnNo);
 
+      const resolvedZoneCode =
+        findZoneForReference(selectedZone, zones, currentBranch?.id)?.code ||
+        selectedZone ||
+        zones[0]?.code ||
+        'ZA-01';
+
       const finalPayload = {
         grnNumber: grnNo,
         poNumber: poNumber.trim(),
         vendorName: vendorName.trim(),
         invoiceDate: invoiceDate,
-        warehouse: selectedZone,
+        warehouse: resolvedZoneCode,
         branchId: currentBranch?.id || 'branch-mayapur-hq',
         branchName: currentBranch?.name || 'Mayapur HQ Central',
         items: items,
@@ -285,6 +312,7 @@ export const MaterialInwardWizard: React.FC = () => {
                 setStep(1);
                 setVendorName('');
                 setPoNumber(`PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
+                setSelectedZone(zones[0]?.code || '');
                 setGrnNotes('');
                 setItems([]);
                 setViewMode('create');
@@ -432,7 +460,7 @@ export const MaterialInwardWizard: React.FC = () => {
               >
                 <option value="all">All Zones ({zones.length})</option>
                 {zones.map(z => (
-                  <option key={z.id} value={z.name}>{z.name}</option>
+                  <option key={z.id} value={z.code}>{z.code} • {z.name}</option>
                 ))}
               </select>
             </div>
@@ -643,6 +671,7 @@ export const MaterialInwardWizard: React.FC = () => {
                 setStep(1);
                 setVendorName('');
                 setPoNumber(`PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
+                setSelectedZone(zones[0]?.code || '');
                 setGrnNotes('');
                 setItems([]);
                 setViewMode('create');
@@ -692,12 +721,21 @@ export const MaterialInwardWizard: React.FC = () => {
                 <Warehouse className="w-4 h-4 text-slate-700 dark:text-slate-300" />
               </div>
               <div className="mt-3 truncate">
-                <span className="text-sm font-bold font-mono text-slate-900 dark:text-white truncate block">
-                  {(selectedZone || '').split('—')[0] || selectedZone || 'Default Zone'}
-                </span>
-                <span className="text-[10px] text-slate-400 font-mono truncate block">
-                  {(selectedZone || '').split('—')[1] || 'Retail Floor'}
-                </span>
+                {(() => {
+                  const resolved = findZoneForReference(selectedZone, zones, currentBranch?.id);
+                  const codeLabel = resolved?.code || selectedZone || 'Default Zone';
+                  const nameLabel = resolved?.name || 'Retail Floor';
+                  return (
+                    <>
+                      <span className="text-sm font-bold font-mono text-slate-900 dark:text-white truncate block">
+                        {codeLabel}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono truncate block">
+                        {nameLabel}
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -947,12 +985,12 @@ export const MaterialInwardWizard: React.FC = () => {
                   <div className="relative">
                     <Warehouse className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                     <select
-                      value={selectedZone}
+                      value={findZoneForReference(selectedZone, zones, currentBranch?.id)?.code || selectedZone || zones[0]?.code || ''}
                       onChange={e => setSelectedZone(e.target.value)}
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-[#D97706] focus:outline-none"
                     >
                       {zones.map(z => (
-                        <option key={z.id} value={z.name}>
+                        <option key={z.id} value={z.code}>
                           {z.code} • {z.name}
                         </option>
                       ))}
@@ -1197,7 +1235,12 @@ export const MaterialInwardWizard: React.FC = () => {
               <div className="max-w-md mx-auto p-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-left space-y-3 text-xs font-mono">
                 <div className="flex justify-between border-b border-slate-200 dark:border-slate-800 pb-2 font-bold text-slate-800 dark:text-slate-200">
                   <span>Destination Zone:</span>
-                  <span className="text-slate-900 dark:text-white">{(selectedZone || '').split('—')[0] || selectedZone || 'Default Zone'}</span>
+                  <span className="text-slate-900 dark:text-white">
+                    {(() => {
+                      const resolved = findZoneForReference(selectedZone, zones, currentBranch?.id);
+                      return resolved ? `${resolved.code} • ${resolved.name}` : (selectedZone || 'Default Zone');
+                    })()}
+                  </span>
                 </div>
                 <div className="flex justify-between text-slate-600 dark:text-slate-400">
                   <span>Total Units Added:</span>

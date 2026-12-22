@@ -1,5 +1,6 @@
 import { CategoryItem } from '../../types';
 import { requireDatabase, handlePrismaError } from '../prisma';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 export async function getCategories(): Promise<CategoryItem[]> {
   try {
@@ -66,5 +67,37 @@ export async function createCategory(data: Partial<CategoryItem>): Promise<Categ
     };
   } catch (error) {
     handlePrismaError('createCategory', error);
+  }
+}
+
+export async function deleteCategoryService(id: string, deletedBy = 'System User'): Promise<boolean> {
+  try {
+    const db = requireDatabase();
+    await ensureRecycleBinSchema(db);
+
+    return await db.$transaction(async tx => {
+      const existing = await tx.category.findUnique({ where: { id } });
+      if (!existing) return false;
+
+      await archiveToRecycleBin(tx, {
+        entityType: 'category',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: {
+          id: existing.id,
+          name: existing.name,
+          description: existing.description || '',
+          branchId: existing.branchId || undefined,
+          branchName: existing.branchName || undefined,
+          createdAt: existing.createdAt ? existing.createdAt.toISOString() : undefined,
+        },
+        deletedBy,
+      });
+
+      await tx.category.delete({ where: { id } });
+      return true;
+    });
+  } catch (error) {
+    handlePrismaError('deleteCategoryService', error);
   }
 }

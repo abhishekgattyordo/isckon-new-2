@@ -1,5 +1,6 @@
 import { SalesTag } from '../../types';
 import { requireDatabase, handlePrismaError } from '../prisma';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 function getDefaultBadgeColor(discount: number): string {
   if (discount === 100) {
@@ -151,22 +152,34 @@ export async function updateSalesTagService(
   }
 }
 
-export async function deleteSalesTagService(id: string): Promise<boolean> {
+export async function deleteSalesTagService(id: string, deletedBy = 'System User'): Promise<boolean> {
   try {
     const db = requireDatabase();
-    const existing = await db.salesTag.findUnique({ where: { id } });
-    if (!existing) {
-      return false;
-    }
+    await ensureRecycleBinSchema(db);
 
-    if (existing.isDefault || existing.name === 'Standard Retail') {
-      const err: any = new Error('Standard Retail default sales tag cannot be deleted.');
-      err.status = 400;
-      throw err;
-    }
+    return await db.$transaction(async tx => {
+      const existing = await tx.salesTag.findUnique({ where: { id } });
+      if (!existing) {
+        return false;
+      }
 
-    await db.salesTag.delete({ where: { id } });
-    return true;
+      if (existing.isDefault || existing.name === 'Standard Retail') {
+        const err: any = new Error('Standard Retail default sales tag cannot be deleted.');
+        err.status = 400;
+        throw err;
+      }
+
+      await archiveToRecycleBin(tx, {
+        entityType: 'sales_tag',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: mapPrismaSalesTag(existing),
+        deletedBy,
+      });
+
+      await tx.salesTag.delete({ where: { id } });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('deleteSalesTagService', error);
   }

@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useERP } from '../../context/ERPContext';
+import { isBranchAdmin } from '../../lib/authUtils';
 import { RecycleBinItem, RecycleItemType } from '../../types';
 import {
   Trash2,
   RotateCcw,
   AlertTriangle,
   Search,
-  Filter,
   Package,
   Users,
   FileSpreadsheet,
@@ -18,9 +18,13 @@ import {
   RefreshCw,
   Clock,
   User,
-  ArrowRight,
-  Info,
-  X
+  X,
+  Warehouse,
+  Truck,
+  Building2,
+  FolderTree,
+  Tag,
+  ShoppingBag
 } from 'lucide-react';
 
 export const RecycleBinPage: React.FC = () => {
@@ -42,10 +46,14 @@ export const RecycleBinPage: React.FC = () => {
   const [showEmptyConfirmModal, setShowEmptyConfirmModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState<string | null>(null);
 
+  useEffect(() => {
+    fetchRecycleBin();
+  }, []);
+
   // Check authorization
   const isAuthorized =
+    isBranchAdmin(user) ||
     user.role === 'Store Manager' ||
-    user.role === 'Administrator' ||
     user.role === 'System Admin' ||
     user.permissions.includes('settings') ||
     user.permissions.includes('recycle_bin');
@@ -60,6 +68,7 @@ export const RecycleBinPage: React.FC = () => {
       item.codeOrSku.toLowerCase().includes(q) ||
       item.categoryOrRole.toLowerCase().includes(q) ||
       item.deletedBy.toLowerCase().includes(q) ||
+      item.type.toLowerCase().includes(q) ||
       (item.details && item.details.toLowerCase().includes(q));
 
     return matchesTab && matchesSearch;
@@ -68,10 +77,16 @@ export const RecycleBinPage: React.FC = () => {
   const getCounts = () => {
     return {
       all: recycleBinItems.length,
+      warehouse: recycleBinItems.filter(i => i.type === 'warehouse').length,
       product: recycleBinItems.filter(i => i.type === 'product').length,
+      supplier: recycleBinItems.filter(i => i.type === 'supplier').length,
+      category: recycleBinItems.filter(i => i.type === 'category').length,
+      branch: recycleBinItems.filter(i => i.type === 'branch').length,
+      sales_tag: recycleBinItems.filter(i => i.type === 'sales_tag').length,
       user: recycleBinItems.filter(i => i.type === 'user').length,
       inward: recycleBinItems.filter(i => i.type === 'inward').length,
       event: recycleBinItems.filter(i => i.type === 'event').length,
+      order: recycleBinItems.filter(i => i.type === 'order').length,
     };
   };
 
@@ -118,14 +133,26 @@ export const RecycleBinPage: React.FC = () => {
 
   const getItemTypeIcon = (type: RecycleItemType) => {
     switch (type) {
+      case 'warehouse':
+        return <Warehouse className="w-4 h-4 text-amber-600" />;
       case 'product':
         return <Package className="w-4 h-4 text-indigo-500" />;
+      case 'supplier':
+        return <Truck className="w-4 h-4 text-cyan-600" />;
+      case 'category':
+        return <FolderTree className="w-4 h-4 text-violet-500" />;
+      case 'branch':
+        return <Building2 className="w-4 h-4 text-blue-500" />;
+      case 'sales_tag':
+        return <Tag className="w-4 h-4 text-pink-500" />;
       case 'user':
         return <Users className="w-4 h-4 text-emerald-500" />;
       case 'inward':
-        return <FileSpreadsheet className="w-4 h-4 text-amber-500" />;
+        return <FileSpreadsheet className="w-4 h-4 text-orange-500" />;
       case 'event':
         return <Flame className="w-4 h-4 text-rose-500" />;
+      case 'order':
+        return <ShoppingBag className="w-4 h-4 text-teal-600" />;
       default:
         return <Package className="w-4 h-4 text-slate-500" />;
     }
@@ -133,14 +160,26 @@ export const RecycleBinPage: React.FC = () => {
 
   const getItemTypeBadge = (type: RecycleItemType) => {
     switch (type) {
+      case 'warehouse':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">Warehouse</span>;
       case 'product':
         return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">Product</span>;
+      case 'supplier':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">Supplier</span>;
+      case 'category':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800">Category</span>;
+      case 'branch':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">Branch</span>;
+      case 'sales_tag':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-pink-50 dark:bg-pink-950/50 text-pink-700 dark:text-pink-300 border border-pink-200 dark:border-pink-800">Sales Tag</span>;
       case 'user':
         return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">User / Staff</span>;
       case 'inward':
-        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800">Inward GRN</span>;
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800">Inward GRN</span>;
       case 'event':
         return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800">Event</span>;
+      case 'order':
+        return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">POS Order</span>;
       default:
         return <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">Record</span>;
     }
@@ -217,20 +256,26 @@ export const RecycleBinPage: React.FC = () => {
       {/* Tabs & Search Filter Row */}
       <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Entity Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+        <div className="flex flex-wrap items-center gap-1.5 pb-1 md:pb-0">
           {[
             { id: 'all', label: 'All Items', count: counts.all },
+            { id: 'warehouse', label: 'Warehouses', count: counts.warehouse },
             { id: 'product', label: 'Products', count: counts.product },
+            { id: 'supplier', label: 'Suppliers', count: counts.supplier },
+            { id: 'category', label: 'Categories', count: counts.category },
+            { id: 'branch', label: 'Branches', count: counts.branch },
+            { id: 'sales_tag', label: 'Sales Tags', count: counts.sales_tag },
             { id: 'user', label: 'Staff & Users', count: counts.user },
             { id: 'inward', label: 'Inward GRN', count: counts.inward },
             { id: 'event', label: 'Events', count: counts.event },
+            { id: 'order', label: 'POS Orders', count: counts.order },
           ].map(tab => {
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
                   isActive
                     ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'

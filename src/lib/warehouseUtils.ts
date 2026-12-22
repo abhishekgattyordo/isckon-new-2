@@ -11,97 +11,266 @@ export function getZoneBaseTitle(zoneNameOrCode?: string | null): string {
   return (parts[0] || '').trim().toLowerCase();
 }
 
-/**
- * Determines whether a product or inventory item belongs to a specific WarehouseZone.
- * Handles:
- *  1. Exact ID, Code, or Name matches
- *  2. Case-insensitive matches
- *  3. Base name matches (e.g. "Zone A — General Literature" matches "Zone A" or "Zone A — Main Floor")
- *  4. Code pattern matching (e.g. zone.code "ZA-01" / "ZA" matches product "Zone A")
- *  5. Single-zone facility automatic mapping: if a facility/branch has only 1 zone,
- *     all products present in that facility naturally belong to this zone.
- *  6. Safe fallback for unassigned items when there's a primary/first zone in the facility.
- */
-export function isProductInZone(
-  product: { warehouseZone?: string | null; branchId?: string | null; sku?: string | null },
-  zone: WarehouseZone,
-  branchZones: WarehouseZone[] = []
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isGlobalBranch(branchId?: string | null): boolean {
+  return !branchId || branchId === '*' || branchId === 'all' || branchId === 'all-branches' || branchId === 'branch-all';
+}
+
+function branchMatchesIfBothSpecified(
+  productBranchId?: string | null,
+  zoneBranchId?: string | null
 ): boolean {
-  if (!product || !zone) return false;
-
-  const pZoneRaw = (product.warehouseZone || '').trim();
-
-  // If product has no zone explicitly specified:
-  if (!pZoneRaw) {
-    if (branchZones.length === 1 && branchZones[0].id === zone.id) return true;
-    return branchZones.length > 0 && branchZones[0].id === zone.id;
-  }
-
-  const pLower = pZoneRaw.toLowerCase();
-  const zIdLower = (zone.id || '').toLowerCase();
-  const zCodeLower = (zone.code || '').toLowerCase();
-  const zNameLower = (zone.name || '').toLowerCase();
-
-  // 1. Direct equality with id, code, or name
-  if (pLower === zIdLower || pLower === zCodeLower || pLower === zNameLower) {
+  if (isGlobalBranch(productBranchId) || isGlobalBranch(zoneBranchId)) {
     return true;
   }
+  return productBranchId === zoneBranchId;
+}
 
-  // 2. Base name extraction (handles em-dash, en-dash, hyphen, colon)
-  const pBase = getZoneBaseTitle(pZoneRaw);
-  const zBase = getZoneBaseTitle(zone.name);
+/**
+ * Resolves a raw zone reference (zone id, zone code like "ZC-03", display string like "ZC-03 • Zone C...",
+ * or zone name) to AT MOST ONE matching WarehouseZone in `zones`.
+ *
+ * Priority order prevents duplicate counting when two zones share the same title (e.g. ZB-02 and ZB-03)
+ * and guarantees exact code/id references (like ZC-03) always take precedence over fuzzy name matches.
+ */
+export function findZoneForReference(
+  zoneRef: string | null | undefined,
+  zones: WarehouseZone[],
+  productBranchId?: string | null
+): WarehouseZone | undefined {
+  if (!Array.isArray(zones) || zones.length === 0) return undefined;
 
-  if (pBase && zBase && (pBase === zBase || pBase === zCodeLower || zBase === pLower)) {
-    return true;
+  const raw = (zoneRef || '').trim();
+  if (!raw) {
+    // Only auto-assign unassigned products if the facility has a single zone
+    if (zones.length === 1) return zones[0];
+    return undefined;
   }
 
-  // 3. Substring matching
-  if (zCodeLower && pLower.includes(zCodeLower)) return true;
-  if (pBase && (zNameLower.includes(pBase) || zCodeLower.includes(pBase))) return true;
-  if (zBase && (pLower.includes(zBase) || pLower.includes(zCodeLower))) return true;
+  const pLower = raw.toLowerCase();
 
-  // 4. Code letters matching (e.g. zone.code "ZA-01" matches "Zone A" or "ZA")
-  const codeMatch = (zone.code || '').match(/Z([A-Z])/i);
-  if (codeMatch) {
+  // 1. Exact zone.id match (globally unique)
+  const byId = zones.find(z => (z.id || '').trim().toLowerCase() === pLower);
+  if (byId) return byId;
+
+  // 2. Exact zone.code match (globally unique, e.g. "ZC-03", "ZB-02", "ZONE-001")
+  const byCode = zones.find(z => (z.code || '').trim().toLowerCase() === pLower);
+  if (byCode) return byCode;
+
+  // 3. Embedded/prefixed code token match (e.g. "ZC-03 • Zone C — General Literature Storage")
+  const byCodeToken = zones.find(z => {
+    const zCode = (z.code || '').trim().toLowerCase();
+    if (!zCode) return false;
+    const tokenRegex = new RegExp(`(^|[^a-z0-9])${escapeRegExp(zCode)}([^a-z0-9]|$)`, 'i');
+    return tokenRegex.test(raw);
+  });
+  if (byCodeToken) return byCodeToken;
+
+  // 4. Exact zone.name match (prefer same branch if both have branchIds; return single match only)
+  const nameMatches = zones.filter(z => (z.name || '').trim().toLowerCase() === pLower);
+  if (nameMatches.length > 0) {
+    const branchExact = nameMatches.find(z => branchMatchesIfBothSpecified(productBranchId, z.branchId));
+    return branchExact || nameMatches[0];
+  }
+
+  // 5. Legacy base-title match (e.g. "Zone B" matching "Zone B — General Literature Storage")
+  const pBase = getZoneBaseTitle(raw);
+  if (pBase) {
+    const baseMatches = zones.filter(z => {
+      const zBase = getZoneBaseTitle(z.name);
+      return Boolean(zBase && (zBase === pBase || pLower.includes(zBase)));
+    });
+    if (baseMatches.length > 0) {
+      const branchExact = baseMatches.find(z => branchMatchesIfBothSpecified(productBranchId, z.branchId));
+      return branchExact || baseMatches[0];
+    }
+  }
+
+  // 6. Legacy "Zone <Letter>" matching code letter (e.g. "Zone C" -> "ZC-03")
+  const zoneLetterMatch = zones.filter(z => {
+    const codeMatch = (z.code || '').match(/Z([A-Z])/i);
+    if (!codeMatch) return false;
     const letter = codeMatch[1].toLowerCase();
-    if (
+    return (
       pLower === `zone ${letter}` ||
       pLower.startsWith(`zone ${letter} `) ||
       pLower.startsWith(`zone ${letter}-`) ||
       pLower.startsWith(`zone ${letter}—`) ||
       pLower.startsWith(`zone ${letter}–`)
-    ) {
-      return true;
+    );
+  });
+  if (zoneLetterMatch.length > 0) {
+    const branchExact = zoneLetterMatch.find(z => branchMatchesIfBothSpecified(productBranchId, z.branchId));
+    return branchExact || zoneLetterMatch[0];
+  }
+
+  // 7. Single-zone facility fallback
+  if (zones.length === 1) {
+    return zones[0];
+  }
+
+  return undefined;
+}
+
+/**
+ * Determines whether a product or inventory item belongs to a specific WarehouseZone.
+ * When `branchZones` is provided, resolves product/batch allocations deterministically
+ * so stock units are never double-counted across zones with similar titles.
+ */
+export function isProductInZone(
+  product: { warehouseZone?: string | null; branchId?: string | null; sku?: string | null },
+  zone: WarehouseZone,
+  branchZones: WarehouseZone[] = [],
+  batches: InventoryBatch[] = []
+): boolean {
+  if (!product || !zone) return false;
+
+  const normSku = (product.sku || '').trim().toUpperCase();
+  if (normSku && Array.isArray(batches) && batches.length > 0 && Array.isArray(branchZones) && branchZones.length > 0) {
+    const skuBatches = batches.filter(
+      b => (b.sku || '').trim().toUpperCase() === normSku && Number(b.remainingQuantity) > 0
+    );
+    if (skuBatches.length > 0) {
+      const hasBatchInZone = skuBatches.some(b => {
+        const ref = b.warehouseZone || product.warehouseZone;
+        const resolved = findZoneForReference(ref, branchZones, b.branchId || product.branchId);
+        return resolved?.id === zone.id;
+      });
+      if (hasBatchInZone) return true;
     }
   }
 
-  // 5. If this facility has only 1 zone configured, all products stored in this facility belong to this zone
-  if (branchZones.length === 1 && branchZones[0].id === zone.id) {
+  if (Array.isArray(branchZones) && branchZones.length > 0) {
+    const resolved = findZoneForReference(product.warehouseZone, branchZones, product.branchId);
+    return resolved?.id === zone.id;
+  }
+
+  const pZoneRaw = (product.warehouseZone || '').trim();
+  if (!pZoneRaw) return false;
+
+  const pLower = pZoneRaw.toLowerCase();
+  const zIdLower = (zone.id || '').trim().toLowerCase();
+  const zCodeLower = (zone.code || '').trim().toLowerCase();
+  const zNameLower = (zone.name || '').trim().toLowerCase();
+
+  if (pLower === zIdLower || pLower === zCodeLower || pLower === zNameLower) {
     return true;
   }
 
-  // 6. If the product does not match any other zone in the facility, map to default/first zone
-  const matchesOtherZone = branchZones.some(other => {
-    if (other.id === zone.id) return false;
-    const oId = (other.id || '').toLowerCase();
-    const oCode = (other.code || '').toLowerCase();
-    const oName = (other.name || '').toLowerCase();
-    const oBase = getZoneBaseTitle(other.name);
-    return (
-      pLower === oId ||
-      pLower === oCode ||
-      pLower === oName ||
-      (pBase && oBase && pBase === oBase) ||
-      (oBase && pLower.includes(oBase)) ||
-      (oCode && pLower.includes(oCode))
-    );
-  });
-
-  if (!matchesOtherZone && branchZones.length > 0 && branchZones[0].id === zone.id) {
-    return true;
+  if (zCodeLower) {
+    const tokenRegex = new RegExp(`(^|[^a-z0-9])${escapeRegExp(zCodeLower)}([^a-z0-9]|$)`, 'i');
+    if (tokenRegex.test(pZoneRaw)) return true;
   }
 
   return false;
+}
+
+/**
+ * Computes exact per-zone unit quantities for all non-deleted products using batch-level
+ * warehouse allocations when batches exist, falling back to product.stock & warehouseZone.
+ */
+function buildZoneUnitBreakdown(
+  products: Product[],
+  branchZones: WarehouseZone[],
+  batches: InventoryBatch[] = []
+): {
+  unitsByZoneId: Map<string, number>;
+  productsByZoneId: Map<string, Product[]>;
+  productZoneQtyMap: Map<string, Map<string, number>>;
+} {
+  const unitsByZoneId = new Map<string, number>();
+  const productsByZoneId = new Map<string, Product[]>();
+  const productZoneQtyMap = new Map<string, Map<string, number>>();
+
+  const addZoneQty = (zoneId: string, prod: Product, qty: number) => {
+    const safeQty = Math.max(0, Number(qty) || 0);
+    unitsByZoneId.set(zoneId, (unitsByZoneId.get(zoneId) || 0) + safeQty);
+
+    let list = productsByZoneId.get(zoneId);
+    if (!list) {
+      list = [];
+      productsByZoneId.set(zoneId, list);
+    }
+    if (!list.some(p => p.id === prod.id)) {
+      list.push(prod);
+    }
+
+    let zMap = productZoneQtyMap.get(zoneId);
+    if (!zMap) {
+      zMap = new Map<string, number>();
+      productZoneQtyMap.set(zoneId, zMap);
+    }
+    zMap.set(prod.id, (zMap.get(prod.id) || 0) + safeQty);
+  };
+
+  // Group active batches by normalized SKU
+  const batchesBySku = new Map<string, InventoryBatch[]>();
+  for (const b of batches || []) {
+    const rem = Math.max(0, Number(b.remainingQuantity) || 0);
+    if (!b.sku || rem <= 0) continue;
+    const normSku = b.sku.trim().toUpperCase();
+    const list = batchesBySku.get(normSku) || [];
+    list.push(b);
+    batchesBySku.set(normSku, list);
+  }
+
+  for (const prod of products || []) {
+    if (!prod || prod.isDeleted) continue;
+    const normSku = (prod.sku || '').trim().toUpperCase();
+    const skuBatches = batchesBySku.get(normSku) || [];
+    const prodStock = Math.max(0, Number(prod.stock) || 0);
+
+    if (skuBatches.length > 0) {
+      let totalBatchRem = 0;
+      for (const b of skuBatches) {
+        const rem = Math.max(0, Number(b.remainingQuantity) || 0);
+        totalBatchRem += rem;
+        const resolved = findZoneForReference(
+          b.warehouseZone || prod.warehouseZone,
+          branchZones,
+          b.branchId || prod.branchId
+        );
+        if (resolved) {
+          addZoneQty(resolved.id, prod, rem);
+        }
+      }
+
+      // Attribute any unbatched remainder to the product's primary zone
+      const unbatchedRemainder = Math.max(0, prodStock - totalBatchRem);
+      if (unbatchedRemainder > 0) {
+        const resolvedPrimary = findZoneForReference(prod.warehouseZone, branchZones, prod.branchId);
+        if (resolvedPrimary) {
+          addZoneQty(resolvedPrimary.id, prod, unbatchedRemainder);
+        }
+      }
+    } else {
+      const resolved = findZoneForReference(prod.warehouseZone, branchZones, prod.branchId);
+      if (resolved) {
+        addZoneQty(resolved.id, prod, prodStock);
+      }
+    }
+  }
+
+  return { unitsByZoneId, productsByZoneId, productZoneQtyMap };
+}
+
+/**
+ * Returns the quantity of a specific product stored inside `zone` (batch-aware).
+ */
+export function getProductStockInZone(
+  product: Product,
+  zone: WarehouseZone,
+  branchZones: WarehouseZone[] = [],
+  batches: InventoryBatch[] = []
+): number {
+  if (!product || !zone || branchZones.length === 0) {
+    return Math.max(0, Number(product?.stock) || 0);
+  }
+  const { productZoneQtyMap } = buildZoneUnitBreakdown([product], branchZones, batches);
+  return productZoneQtyMap.get(zone.id)?.get(product.id) ?? 0;
 }
 
 /**
@@ -111,20 +280,72 @@ export function isProductInZone(
 export function calculateZoneStats(
   zone: WarehouseZone,
   products: Product[],
-  branchZones: WarehouseZone[] = []
+  branchZones: WarehouseZone[] = [],
+  batches: InventoryBatch[] = []
 ) {
-  const assignedProducts = products.filter(p => isProductInZone(p, zone, branchZones));
-  const occupiedSlots = assignedProducts.reduce((sum, p) => sum + (Number(p.stock) || 0), 0);
+  const effectiveZones = branchZones.length > 0 ? branchZones : [zone];
+  const { unitsByZoneId, productsByZoneId, productZoneQtyMap } = buildZoneUnitBreakdown(
+    products,
+    effectiveZones,
+    batches
+  );
+
+  const assignedProducts = productsByZoneId.get(zone.id) || [];
+  const occupiedSlots = unitsByZoneId.get(zone.id) || 0;
   const skuCount = assignedProducts.length;
   const capacityLimit = Math.max(1, Number(zone.capacity) || 1000);
   const capacityPercent = Math.min(100, Math.round((occupiedSlots / capacityLimit) * 100));
 
   return {
     assignedProducts,
+    productZoneQuantities: productZoneQtyMap.get(zone.id) || new Map<string, number>(),
     occupiedSlots,
     skuCount,
     capacityLimit,
     capacityPercent,
+  };
+}
+
+/**
+ * Computes consistent per-zone stats and overall facility capacity/occupancy metrics
+ * so summary cards and zone table rows always stay in exact sync.
+ */
+export function calculateOverallOccupancy(
+  zones: WarehouseZone[],
+  products: Product[],
+  batches: InventoryBatch[] = []
+): {
+  byZoneId: Record<string, { productCount: number; totalUnits: number; occupancyPercent: number }>;
+  totalCapacity: number;
+  totalUnitsStored: number;
+  overallOccupancyPercent: number;
+} {
+  const byZoneId: Record<string, { productCount: number; totalUnits: number; occupancyPercent: number }> = {};
+  const { unitsByZoneId, productsByZoneId } = buildZoneUnitBreakdown(products, zones, batches);
+
+  for (const zone of zones) {
+    const totalUnits = unitsByZoneId.get(zone.id) || 0;
+    const productCount = (productsByZoneId.get(zone.id) || []).length;
+    const capacityLimit = Math.max(1, Number(zone.capacity) || 1000);
+    const occupancyPercent = Math.min(100, Math.round((totalUnits / capacityLimit) * 100));
+    byZoneId[zone.id] = {
+      productCount,
+      totalUnits,
+      occupancyPercent,
+    };
+  }
+
+  const totalCapacity = zones.reduce((sum, z) => sum + Math.max(0, Number(z.capacity) || 0), 0);
+  const totalUnitsStored = Object.values(byZoneId).reduce((sum, s) => sum + s.totalUnits, 0);
+  const overallOccupancyPercent = totalCapacity > 0
+    ? Math.min(100, Math.round((totalUnitsStored / totalCapacity) * 100))
+    : 0;
+
+  return {
+    byZoneId,
+    totalCapacity,
+    totalUnitsStored,
+    overallOccupancyPercent,
   };
 }
 
@@ -290,4 +511,3 @@ export function allocateFifoCartItems(
 
   return result;
 }
-

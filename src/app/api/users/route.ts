@@ -8,6 +8,7 @@ import {
   restoreUserService,
 } from '@/lib/services/userService';
 import { formatApiError } from '@/lib/prisma';
+import { isSameOriginRequest, resolveDeletedByActor } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,10 +73,13 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    if (!isSameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     const permanent = searchParams.get('permanent') === 'true';
-    const deletedBy = searchParams.get('deletedBy') || 'Staff User';
+    const deletedBy = resolveDeletedByActor(req, searchParams.get('deletedBy'));
 
     if (!id) {
       return NextResponse.json({ success: false, error: 'User ID is required' }, { status: 400 });

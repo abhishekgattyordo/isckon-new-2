@@ -107,18 +107,55 @@ export function getSessionFromRequest(req: NextRequest): SessionPayload | null {
   return null;
 }
 
-export function attachSessionCookie(res: NextResponse, token: string): void {
-  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
-  res.headers.append(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`
+export function isHttpsRequest(req?: NextRequest): boolean {
+  if (!req) return process.env.NODE_ENV === 'production';
+  const proto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  if (proto === 'http') return false;
+  return req.nextUrl?.protocol === 'https:';
+}
+
+export function isSuperAdminRole(role?: string | null): boolean {
+  const norm = (role || '').toLowerCase().trim();
+  return norm === 'super admin' || norm === 'administrator' || norm === 'system admin';
+}
+
+export function isBranchAdminRole(role?: string | null): boolean {
+  const norm = (role || '').toLowerCase().trim();
+  return isSuperAdminRole(role) || norm === 'branch admin' || norm === 'store manager';
+}
+
+export function isEventStaffRole(role?: string | null): boolean {
+  const norm = (role || '').toLowerCase().trim();
+  return (
+    norm === 'event staff / stall manager' ||
+    norm === 'event staff' ||
+    norm === 'stall manager' ||
+    norm.includes('event staff') ||
+    norm.includes('stall manager')
   );
 }
 
-export function clearSessionCookie(res: NextResponse): void {
+export function attachSessionCookie(res: NextResponse, token: string, req?: NextRequest): void {
+  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+  const https = isHttpsRequest(req);
+  const cookieAttrs = https
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
   res.headers.append(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+    `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=${maxAge}; ${cookieAttrs}`
+  );
+}
+
+export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
+  const https = isHttpsRequest(req);
+  const cookieAttrs = https
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.headers.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${cookieAttrs}`
   );
 }
 
@@ -133,3 +170,27 @@ export function verifyConstantTimeSecret(provided: string, expected: string): bo
   }
   return crypto.timingSafeEqual(a, b);
 }
+
+export function isSameOriginRequest(req: NextRequest): boolean {
+  const origin = req.headers.get('origin');
+  if (!origin) return true;
+  const expectedHost = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(',')[0].trim().toLowerCase();
+  if (!expectedHost) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDeletedByActor(req: NextRequest, explicitDeletedBy?: string | null): string {
+  const cleanExplicit = (explicitDeletedBy || '').trim();
+  if (cleanExplicit) return cleanExplicit;
+  const headerName = (req.headers.get('x-user-name') || '').trim();
+  if (headerName) return headerName;
+  const session = getSessionFromRequest(req);
+  if (session?.email) return session.email;
+  return 'System User';
+}
+

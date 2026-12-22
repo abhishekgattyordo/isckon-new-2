@@ -1,6 +1,7 @@
 import { requireDatabase, handlePrismaError } from '../prisma';
 import { POSOrder } from '../../types';
-import { deductBatchesInTransaction } from './batchService';
+import { deductBatchesInTransaction, isGlobalBranchFilter } from './batchService';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 function mapOrder(o: any): POSOrder {
   return {
@@ -34,11 +35,41 @@ function mapOrder(o: any): POSOrder {
   } as unknown as POSOrder;
 }
 
-export async function getOrders(branchId?: string): Promise<POSOrder[]> {
+export async function getOrders(
+  branchId?: string,
+  actor?: { userId?: string; email?: string; role?: string }
+): Promise<POSOrder[]> {
   try {
     const db = requireDatabase();
-    const whereClause: any = {};
-    if (branchId && branchId !== '*') {
+    const roleLower = (actor?.role || '').toLowerCase().trim();
+    const isAdmin =
+      roleLower === 'super admin' ||
+      roleLower === 'administrator' ||
+      roleLower === 'system admin' ||
+      roleLower === 'branch admin' ||
+      roleLower === 'store manager';
+    const isEventStaff =
+      roleLower === 'event staff / stall manager' ||
+      roleLower === 'event staff' ||
+      roleLower === 'stall manager' ||
+      roleLower.includes('event staff') ||
+      roleLower.includes('stall manager');
+
+    const whereClause: any = { isDeleted: false };
+
+    if (actor && isEventStaff && !isAdmin) {
+      const stallOr: any[] = [];
+      if (actor.userId) stallOr.push({ managerId: actor.userId });
+      if (actor.email) stallOr.push({ managerEmail: { equals: actor.email.trim(), mode: 'insensitive' } });
+      if (stallOr.length === 0) return [];
+      const ownedStalls = await db.eventStall.findMany({
+        where: { OR: stallOr },
+        select: { id: true },
+      });
+      const stallIds = ownedStalls.map(s => s.id);
+      if (stallIds.length === 0) return [];
+      whereClause.stallId = { in: stallIds };
+    } else if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
@@ -58,7 +89,10 @@ export async function getOrders(branchId?: string): Promise<POSOrder[]> {
   }
 }
 
-export async function createOrder(orderData: any): Promise<POSOrder> {
+export async function createOrder(
+  orderData: any,
+  actor?: { userId?: string; email?: string; role?: string }
+): Promise<POSOrder> {
   const newOrder: POSOrder = {
     ...orderData,
     id: orderData.id || `ord-${Date.now()}`,
@@ -66,9 +100,212 @@ export async function createOrder(orderData: any): Promise<POSOrder> {
     timestamp: orderData.timestamp || 'Just now',
   };
 
+  const stallId = typeof (newOrder as any).stallId === 'string' && (newOrder as any).stallId.trim()
+    ? (newOrder as any).stallId.trim()
+    : undefined;
+  const eventId = typeof (newOrder as any).eventId === 'string' && (newOrder as any).eventId.trim()
+    ? (newOrder as any).eventId.trim()
+    : undefined;
+  const isStallOrder = Boolean(stallId || eventId);
+
   try {
     const db = requireDatabase();
     const dbOrder = await db.$transaction(async tx => {
+      if (isStallOrder) {
+        let targetEventId = eventId;
+        if (stallId && !targetEventId) {
+          const stallRow = await tx.eventStall.findUnique({
+            where: { id: stallId },
+            select: { eventId: true, managerId: true, managerEmail: true },
+          });
+          if (stallRow) targetEventId = stallRow.eventId;
+        }
+
+        const actorRoleLower = (actor?.role || '').toLowerCase().trim();
+        const isActorAdmin =
+          actorRoleLower === 'super admin' ||
+          actorRoleLower === 'administrator' ||
+          actorRoleLower === 'system admin' ||
+          actorRoleLower === 'branch admin' ||
+          actorRoleLower === 'store manager';
+
+        let authorizedStallIds: string[] = [];
+        if (actor && !isActorAdmin) {
+          const actorEmail = (actor.email || '').trim().toLowerCase();
+          const stallOr: any[] = [];
+          if (actor.userId) stallOr.push({ managerId: actor.userId });
+          if (actorEmail) stallOr.push({ managerEmail: { equals: actorEmail, mode: 'insensitive' } });
+          if (stallOr.length === 0) {
+            const err: any = new Error('Forbidden: Stall assignment could not be verified.');
+            err.status = 403;
+            throw err;
+          }
+          const ownedStalls = await tx.eventStall.findMany({
+            where: {
+              ...(targetEventId ? { eventId: targetEventId } : {}),
+              OR: stallOr,
+            },
+            select: { id: true },
+          });
+          authorizedStallIds = ownedStalls.map(s => s.id);
+          if (stallId && !authorizedStallIds.includes(stallId)) {
+            const err: any = new Error('Forbidden: You are not assigned to this stall.');
+            err.status = 403;
+            throw err;
+          }
+        }
+
+        let booksQty = 0;
+        let booksRev = 0;
+        let giftsQty = 0;
+        let giftsRev = 0;
+        const txItems: any[] = [];
+
+        if (newOrder.items && Array.isArray(newOrder.items)) {
+          for (const cartItem of newOrder.items) {
+            const qty = Math.max(0, Number(cartItem.quantity || 0));
+            const sku = (cartItem.product?.sku || '').trim();
+            if (qty <= 0 || !sku) continue;
+
+            const allocWhere: any = {
+              ...(targetEventId ? { eventId: targetEventId } : {}),
+              ...(stallId ? { stallId } : {}),
+              sku: { equals: sku, mode: 'insensitive' },
+            };
+            if (!stallId && actor && !isActorAdmin) {
+              allocWhere.stallId = { in: authorizedStallIds };
+            }
+
+            const alloc = await tx.eventAllocation.findFirst({
+              where: allocWhere,
+              orderBy: { createdAt: 'asc' },
+            });
+
+            if (!alloc) {
+              const err: any = new Error(
+                `Product "${cartItem.product?.name || sku}" is not allocated to this stall.`
+              );
+              err.status = 400;
+              throw err;
+            }
+
+            const remaining = Math.max(
+              0,
+              Number(alloc.allocatedQty) -
+                Number(alloc.soldQty || 0) -
+                Number(alloc.damagedQty || 0) -
+                Number(alloc.returnedQty || 0)
+            );
+            if (remaining < qty) {
+              const err: any = new Error(
+                `Insufficient stall stock for ${alloc.productName || alloc.sku}. Available: ${remaining}, requested: ${qty}`
+              );
+              err.status = 400;
+              throw err;
+            }
+
+            await tx.eventAllocation.update({
+              where: { id: alloc.id },
+              data: { soldQty: { increment: qty } },
+            });
+
+            const unitPrice = Number(cartItem.sellingPrice ?? cartItem.product?.price ?? alloc.price ?? 0);
+            const discPct = Number(cartItem.discountPercent || 0);
+            const lineTotal = unitPrice * qty * (1 - discPct / 100);
+            const catLower = (alloc.category || cartItem.product?.category || '').toLowerCase();
+            if (catLower.includes('book') || catLower.includes('scripture')) {
+              booksQty += qty;
+              booksRev += lineTotal;
+            } else {
+              giftsQty += qty;
+              giftsRev += lineTotal;
+            }
+
+            txItems.push({
+              sku: alloc.sku,
+              name: cartItem.product?.name || alloc.productName,
+              quantity: qty,
+              price: unitPrice,
+              discountPercent: discPct,
+              total: lineTotal,
+            });
+          }
+        }
+
+        const createdOrder = await tx.pOSOrder.create({
+          data: {
+            id: newOrder.id,
+            orderNumber: newOrder.orderNumber,
+            subtotal: Number(newOrder.subtotal),
+            discountAmount: Number(newOrder.discountAmount || 0),
+            taxAmount: Number(newOrder.taxAmount || 0),
+            total: Number(newOrder.total),
+            paymentMethod: newOrder.paymentMethod,
+            timestamp: newOrder.timestamp,
+            cashierName: newOrder.cashierName,
+            branchId: newOrder.branchId,
+            branchName: newOrder.branchName,
+            customerPhone: newOrder.customerPhone,
+            customerName: newOrder.customerName,
+            salesTag: newOrder.salesTag,
+            upiId: newOrder.upiId,
+            stallId,
+            stallName: (newOrder as any).stallName,
+            eventId: targetEventId,
+            items: {
+              create: (newOrder.items || []).map(item => ({
+                productId: item.product.id,
+                productSku: item.product.sku,
+                productName: item.product.name,
+                productCategory: item.product.category,
+                productPrice: Number(item.sellingPrice ?? item.product.price),
+                quantity: Number(item.quantity),
+                discountPercent: Number(item.discountPercent || 0),
+                customNote: item.customNote,
+              })),
+            },
+          },
+          include: { items: true },
+        });
+
+        if (targetEventId) {
+          const existingEvtTx = await tx.eventTransaction.findFirst({
+            where: { eventId: targetEventId, orderNumber: newOrder.orderNumber },
+          });
+          if (!existingEvtTx) {
+            await tx.eventTransaction.create({
+              data: {
+                id: `etx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+                eventId: targetEventId,
+                orderNumber: newOrder.orderNumber,
+                items: txItems as any,
+                subtotal: Number(newOrder.subtotal),
+                taxAmount: Number(newOrder.taxAmount || 0),
+                discountAmount: Number(newOrder.discountAmount || 0),
+                total: Number(newOrder.total),
+                paymentMethod: newOrder.paymentMethod === 'card' ? 'cash' : newOrder.paymentMethod,
+                timestamp: new Date(),
+                cashierName: newOrder.cashierName || 'Stall Manager',
+              },
+            });
+
+            await tx.salesEvent.update({
+              where: { id: targetEventId },
+              data: {
+                currentRevenue: { increment: Number(newOrder.total || 0) },
+                booksSoldQty: { increment: booksQty },
+                booksSoldRevenue: { increment: booksRev },
+                giftsSoldQty: { increment: giftsQty },
+                giftsSoldRevenue: { increment: giftsRev },
+              },
+            });
+          }
+        }
+
+        return createdOrder;
+      }
+
+      // Standard central store order: validate and deduct central product & FIFO batch stock
       if (newOrder.items && Array.isArray(newOrder.items)) {
         for (const cartItem of newOrder.items) {
           const prod = await tx.product.findFirst({
@@ -106,9 +343,9 @@ export async function createOrder(orderData: any): Promise<POSOrder> {
           customerName: newOrder.customerName,
           salesTag: newOrder.salesTag,
           upiId: newOrder.upiId,
-          stallId: (newOrder as any).stallId,
-          stallName: (newOrder as any).stallName,
-          eventId: (newOrder as any).eventId,
+          stallId: undefined,
+          stallName: undefined,
+          eventId: undefined,
           items: {
             create: (newOrder.items || []).map(item => ({
               productId: item.product.id,
@@ -162,5 +399,95 @@ export async function createOrder(orderData: any): Promise<POSOrder> {
     return mapOrder(dbOrder);
   } catch (error) {
     handlePrismaError('createOrder', error);
+  }
+}
+
+export async function softDeleteOrderService(id: string, deletedBy = 'System User'): Promise<boolean> {
+  try {
+    const db = requireDatabase();
+    await ensureRecycleBinSchema(db);
+
+    return await db.$transaction(async tx => {
+      const existing = await tx.pOSOrder.findUnique({
+        where: { id },
+        include: { items: true },
+      });
+      if (!existing) return false;
+
+      const now = new Date();
+      await archiveToRecycleBin(tx, {
+        entityType: 'order',
+        entityId: existing.id,
+        entityName: `Order ${existing.orderNumber}`,
+        deletedData: mapOrder({ ...existing, isDeleted: true, deletedAt: now, deletedBy }),
+        deletedBy,
+        deletedAt: now,
+      });
+
+      await tx.pOSOrder.update({
+        where: { id },
+        data: {
+          isDeleted: true,
+          deletedAt: now,
+          deletedBy,
+        },
+      });
+      return true;
+    });
+  } catch (error) {
+    handlePrismaError('softDeleteOrderService', error);
+  }
+}
+
+export async function restoreOrderService(id: string): Promise<boolean> {
+  try {
+    const db = requireDatabase();
+    await ensureRecycleBinSchema(db);
+
+    return await db.$transaction(async tx => {
+      const existing = await tx.pOSOrder.findUnique({ where: { id } });
+      if (!existing) return false;
+
+      await tx.pOSOrder.update({
+        where: { id },
+        data: {
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null,
+        },
+      });
+
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'order', entityId: id },
+      });
+      return true;
+    });
+  } catch (error) {
+    handlePrismaError('restoreOrderService', error);
+  }
+}
+
+export async function permanentDeleteOrderService(id: string): Promise<boolean> {
+  try {
+    const db = requireDatabase();
+    await ensureRecycleBinSchema(db);
+
+    return await db.$transaction(async tx => {
+      const existing = await tx.pOSOrder.findUnique({ where: { id } });
+      const binEntry = await tx.recycleBin.findFirst({
+        where: { entityType: 'order', entityId: id },
+      });
+      if (!existing && !binEntry) return false;
+
+      if (existing) {
+        await tx.pOSOrder.delete({ where: { id } });
+      }
+      await tx.recycleBin.deleteMany({
+        where: { entityType: 'order', entityId: id },
+      });
+      return true;
+    });
+  } catch (error) {
+    handlePrismaError('permanentDeleteOrderService', error);
   }
 }

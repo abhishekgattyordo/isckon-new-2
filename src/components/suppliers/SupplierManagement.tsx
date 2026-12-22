@@ -255,10 +255,9 @@ export const SupplierManagement: React.FC = () => {
     setEditingSupplierId(null);
   };
 
-  const handleDeleteConfirmed = () => {
+  const handleDeleteConfirmed = async () => {
     if (supplierToDelete) {
-      deleteSupplier(supplierToDelete.id);
-      quickNotification('Supplier Deleted', `Removed vendor "${supplierToDelete.name}".`, 'info');
+      await deleteSupplier(supplierToDelete.id);
       setSupplierToDelete(null);
     }
   };

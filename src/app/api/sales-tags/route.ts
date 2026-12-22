@@ -6,6 +6,7 @@ import {
   deleteSalesTagService,
 } from '@/lib/services/salesTagService';
 import { formatApiError } from '@/lib/prisma';
+import { isSameOriginRequest, resolveDeletedByActor } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -79,12 +80,18 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    if (!isSameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
+
     const { searchParams } = new URL(req.url);
     let id = searchParams.get('id');
+    let deletedByParam = searchParams.get('deletedBy');
     if (!id) {
       try {
         const body = await req.json();
         id = body?.id;
+        deletedByParam = deletedByParam || body?.deletedBy;
       } catch {
         // Query param expected
       }
@@ -97,7 +104,8 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    const deleted = await deleteSalesTagService(id);
+    const deletedBy = resolveDeletedByActor(req, deletedByParam);
+    const deleted = await deleteSalesTagService(id, deletedBy);
     if (!deleted) {
       return NextResponse.json(
         { success: false, dbConnected: true, error: 'Sales tag not found.' },
@@ -105,7 +113,7 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({ success: true, dbConnected: true });
+    return NextResponse.json({ success: true, dbConnected: true, movedToRecycleBin: true });
   } catch (error) {
     const formatted = formatApiError(error, 'Failed to delete sales tag.');
     return NextResponse.json(formatted.body, { status: formatted.status });

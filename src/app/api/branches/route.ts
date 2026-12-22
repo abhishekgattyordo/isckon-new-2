@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBranches, createBranch, updateBranch, deleteBranch } from '@/lib/services/branchService';
 import { formatApiError } from '@/lib/prisma';
+import { isSameOriginRequest, resolveDeletedByActor } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -57,16 +58,20 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    if (!isSameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
+    const deletedBy = resolveDeletedByActor(req, searchParams.get('deletedBy'));
     if (!id) {
       return NextResponse.json({ success: false, error: 'Branch ID is required' }, { status: 400 });
     }
-    const deleted = await deleteBranch(id);
+    const deleted = await deleteBranch(id, deletedBy);
     if (!deleted) {
       return NextResponse.json({ success: false, dbConnected: true, error: 'Branch not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, dbConnected: true });
+    return NextResponse.json({ success: true, dbConnected: true, movedToRecycleBin: true });
   } catch (error) {
     const formatted = formatApiError(error, 'Failed to delete branch.');
     return NextResponse.json(formatted.body, { status: formatted.status });

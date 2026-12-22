@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { WarehouseZone } from '../../types';
-import { calculateZoneStats, isProductInZone } from '../../lib/warehouseUtils';
+import { calculateOverallOccupancy, isProductInZone } from '../../lib/warehouseUtils';
 import {
   Warehouse,
   Plus,
@@ -71,7 +71,7 @@ const PRESET_WAREHOUSES = [
 ];
 
 export const WarehouseZoneManagement: React.FC = () => {
-  const { zones, addZone, updateZone, deleteZone, products, users, quickNotification } = useERP();
+  const { zones, fetchNextZoneCode, addZone, updateZone, deleteZone, products, batches, users, quickNotification } = useERP();
 
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -81,6 +81,9 @@ export const WarehouseZoneManagement: React.FC = () => {
 
   // Modal States
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isLoadingNextCode, setIsLoadingNextCode] = useState(false);
+  const [nextCodeError, setNextCodeError] = useState<string | null>(null);
+  const [isSubmittingZone, setIsSubmittingZone] = useState(false);
   const [editingZone, setEditingZone] = useState<WarehouseZone | null>(null);
   const [deletingZone, setDeletingZone] = useState<WarehouseZone | null>(null);
   const [inspectingZone, setInspectingZone] = useState<WarehouseZone | null>(null);
@@ -100,21 +103,12 @@ export const WarehouseZoneManagement: React.FC = () => {
     description: ''
   });
 
-  // Calculate live occupancy and active products per zone
-  const zoneStats = useMemo(() => {
-    const stats: Record<string, { productCount: number; totalUnits: number; occupancyPercent: number }> = {};
+  // Calculate live occupancy and active products per zone & overall totals using shared batch-aware logic
+  const occupancySummary = useMemo(() => {
+    return calculateOverallOccupancy(zones, products, batches);
+  }, [zones, products, batches]);
 
-    zones.forEach(zone => {
-      const { skuCount, occupiedSlots, capacityPercent } = calculateZoneStats(zone, products, zones);
-      stats[zone.id] = {
-        productCount: skuCount,
-        totalUnits: occupiedSlots,
-        occupancyPercent: capacityPercent
-      };
-    });
-
-    return stats;
-  }, [zones, products]);
+  const zoneStats = occupancySummary.byZoneId;
 
   // Unique list of warehouses
   const uniqueWarehouses = useMemo(() => {
@@ -148,15 +142,27 @@ export const WarehouseZoneManagement: React.FC = () => {
     });
   }, [zones, searchQuery, selectedWarehouseFilter, selectedTypeFilter]);
 
+  // Fetch sequential backend zone code preview
+  const loadNextZoneCode = async () => {
+    setIsLoadingNextCode(true);
+    setNextCodeError(null);
+    const nextCode = await fetchNextZoneCode();
+    if (nextCode) {
+      setFormData(prev => ({ ...prev, code: nextCode }));
+    } else {
+      setNextCodeError('Could not fetch next Zone Code from PostgreSQL.');
+    }
+    setIsLoadingNextCode(false);
+  };
+
   // Open Add Modal
-  const handleOpenAdd = () => {
-    // Generate next zone code suggestion
-    const nextNum = zones.length + 1;
-    const nextCode = `Z${String.fromCharCode(64 + Math.min(26, nextNum))}-0${nextNum}`;
+  const handleOpenAdd = async () => {
+    const nextIndex = zones.length + 1;
+    const suffixChar = String.fromCharCode(64 + Math.min(26, nextIndex));
 
     setFormData({
-      code: nextCode,
-      name: `Zone ${String.fromCharCode(64 + Math.min(26, nextNum))} — General Literature Storage`,
+      code: '',
+      name: `Zone ${suffixChar} — General Literature Storage`,
       warehouseName: uniqueWarehouses[0] || 'Main Temple Store — Mayapur HQ',
       customWarehouseName: '',
       capacity: 2500,
@@ -168,6 +174,7 @@ export const WarehouseZoneManagement: React.FC = () => {
       description: 'Standard pallet and shelving storage for devotional goods.'
     });
     setIsAddModalOpen(true);
+    await loadNextZoneCode();
   };
 
   // Open Edit Modal
@@ -189,11 +196,12 @@ export const WarehouseZoneManagement: React.FC = () => {
   };
 
   // Submit Add Zone
-  const handleSubmitAdd = (e: React.FormEvent) => {
+  const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingZone || isLoadingNextCode) return;
 
-    if (!formData.code.trim() || !formData.name.trim()) {
-      quickNotification('Missing Fields', 'Please provide a valid zone code and title.', 'alert');
+    if (!formData.name.trim()) {
+      quickNotification('Missing Fields', 'Please provide a valid zone title / section name.', 'alert');
       return;
     }
 
@@ -202,7 +210,8 @@ export const WarehouseZoneManagement: React.FC = () => {
         ? formData.customWarehouseName.trim() || 'Custom Facility'
         : formData.warehouseName;
 
-    addZone({
+    setIsSubmittingZone(true);
+    const created = await addZone({
       code: formData.code.trim().toUpperCase(),
       name: formData.name.trim(),
       warehouseName: finalWarehouse,
@@ -214,22 +223,31 @@ export const WarehouseZoneManagement: React.FC = () => {
       location: formData.location.trim(),
       description: formData.description.trim()
     });
+    setIsSubmittingZone(false);
 
-    setIsAddModalOpen(false);
+    if (created) {
+      setIsAddModalOpen(false);
+    }
   };
 
   // Submit Edit Zone
-  const handleSubmitEdit = (e: React.FormEvent) => {
+  const handleSubmitEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingZone) return;
+    if (!editingZone || isSubmittingZone) return;
+
+    if (!formData.name.trim()) {
+      quickNotification('Missing Fields', 'Please provide a valid zone title / section name.', 'alert');
+      return;
+    }
 
     const finalWarehouse =
       formData.warehouseName === 'custom'
         ? formData.customWarehouseName.trim() || 'Custom Facility'
         : formData.warehouseName;
 
-    updateZone(editingZone.id, {
-      code: formData.code.trim().toUpperCase(),
+    setIsSubmittingZone(true);
+    // Keep existing Zone Code immutable on edits
+    const updated = await updateZone(editingZone.id, {
       name: formData.name.trim(),
       warehouseName: finalWarehouse,
       capacity: Number(formData.capacity) || 1000,
@@ -240,21 +258,26 @@ export const WarehouseZoneManagement: React.FC = () => {
       location: formData.location.trim(),
       description: formData.description.trim()
     });
+    setIsSubmittingZone(false);
 
-    setEditingZone(null);
+    if (updated) {
+      setEditingZone(null);
+    }
   };
 
   // Confirm Delete
-  const handleConfirmDelete = () => {
-    if (!deletingZone) return;
-    deleteZone(deletingZone.id);
+  const handleConfirmDelete = async () => {
+    if (!deletingZone || isSubmittingZone) return;
+    setIsSubmittingZone(true);
+    await deleteZone(deletingZone.id);
+    setIsSubmittingZone(false);
     setDeletingZone(null);
   };
 
-  // Total summary metrics
-  const totalCapacitySum = zones.reduce((sum, z) => sum + (z.capacity || 0), 0);
-  const totalUnitsStored = Object.values(zoneStats).reduce((sum, s) => sum + s.totalUnits, 0);
-  const overallOccupancy = totalCapacitySum > 0 ? Math.round((totalUnitsStored / totalCapacitySum) * 100) : 0;
+  // Total summary metrics synced with individual zone rows
+  const totalCapacitySum = occupancySummary.totalCapacity;
+  const totalUnitsStored = occupancySummary.totalUnitsStored;
+  const overallOccupancy = occupancySummary.overallOccupancyPercent;
   const totalWarehousesCount = new Set(zones.map(z => z.warehouseName || 'Main')).size;
 
   return (
@@ -682,17 +705,35 @@ export const WarehouseZoneManagement: React.FC = () => {
               {/* Code & Title */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Zone Code *
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Zone Code *
+                    </label>
+                    <span className="text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400">
+                      Auto-generated
+                    </span>
+                  </div>
                   <input
                     type="text"
-                    required
-                    placeholder="e.g. ZE-05"
-                    value={formData.code}
-                    onChange={(e) => setFormData(prev => ({ ...prev, code: e.target.value }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 uppercase"
+                    readOnly
+                    aria-readonly="true"
+                    placeholder="ZONE-001"
+                    value={isLoadingNextCode ? 'Generating...' : formData.code}
+                    title="Sequential Zone Code generated automatically by backend"
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-600 dark:text-slate-300 uppercase cursor-not-allowed select-none focus:outline-none"
                   />
+                  {nextCodeError && (
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-rose-600 dark:text-rose-400">
+                      <span>{nextCodeError}</span>
+                      <button
+                        type="button"
+                        onClick={loadNextZoneCode}
+                        className="underline font-bold hover:text-rose-700 cursor-pointer shrink-0"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2 space-y-1.5">
@@ -777,16 +818,18 @@ export const WarehouseZoneManagement: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                  disabled={isSubmittingZone}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSubmittingZone || isLoadingNextCode}
+                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Create Storage Zone</span>
+                  <span>{isSubmittingZone ? 'Saving...' : 'Create Storage Zone'}</span>
                 </button>
               </div>
             </form>
@@ -856,15 +899,21 @@ export const WarehouseZoneManagement: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Zone Code *
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Zone Code *
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Locked
+                    </span>
+                  </div>
                   <input
                     type="text"
-                    required
+                    readOnly
+                    aria-readonly="true"
                     value={formData.code}
-                    onChange={(e) => setFormData(prev => ({ ...prev, code: e.target.value }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    title="Zone Code cannot be modified"
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-600 dark:text-slate-300 uppercase cursor-not-allowed select-none focus:outline-none"
                   />
                 </div>
 
@@ -943,16 +992,18 @@ export const WarehouseZoneManagement: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setEditingZone(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                  disabled={isSubmittingZone}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSubmittingZone}
+                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Save Changes</span>
+                  <span>{isSubmittingZone ? 'Saving...' : 'Save Changes'}</span>
                 </button>
               </div>
             </form>
@@ -980,7 +1031,7 @@ export const WarehouseZoneManagement: React.FC = () => {
             {/* Inventory warning if items are mapped */}
             {(() => {
               const count = products.filter(
-                p => isProductInZone(p, deletingZone, zones)
+                p => isProductInZone(p, deletingZone, zones, batches)
               ).length;
               if (count > 0) {
                 return (
@@ -1001,16 +1052,18 @@ export const WarehouseZoneManagement: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDeletingZone(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                disabled={isSubmittingZone}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleConfirmDelete}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all cursor-pointer"
+                disabled={isSubmittingZone}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all cursor-pointer disabled:opacity-50"
               >
-                Confirm Delete
+                {isSubmittingZone ? 'Moving to Bin...' : 'Confirm Delete'}
               </button>
             </div>
           </div>

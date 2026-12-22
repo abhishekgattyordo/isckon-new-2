@@ -1,5 +1,6 @@
 import { requireDatabase, isDbUnreachableError, handlePrismaError } from '../prisma';
 import { Supplier, SupplierPaymentTerms } from '../../types';
+import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 let supplierSchemaEnsured = false;
 
@@ -253,16 +254,27 @@ export async function updateSupplierService(id: string, updates: Partial<Supplie
   }
 }
 
-export async function deleteSupplierService(id: string): Promise<boolean> {
+export async function deleteSupplierService(id: string, deletedBy = 'System User'): Promise<boolean> {
   try {
     const db = requireDatabase();
     await ensureSupplierSchema();
+    await ensureRecycleBinSchema(db);
 
-    const existing = await db.supplier.findUnique({ where: { id } });
-    if (!existing) return false;
+    return await db.$transaction(async tx => {
+      const existing = await tx.supplier.findUnique({ where: { id } });
+      if (!existing) return false;
 
-    await db.supplier.delete({ where: { id } });
-    return true;
+      await archiveToRecycleBin(tx, {
+        entityType: 'supplier',
+        entityId: existing.id,
+        entityName: existing.name,
+        deletedData: mapPrismaSupplier(existing),
+        deletedBy,
+      });
+
+      await tx.supplier.delete({ where: { id } });
+      return true;
+    });
   } catch (error) {
     handlePrismaError('deleteSupplierService', error);
   }

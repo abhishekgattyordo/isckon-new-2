@@ -1,14 +1,62 @@
-import { requireDatabase, handlePrismaError } from '../prisma';
-import { InventoryBatch } from '../../types';
+import { requireDatabase, isDbUnreachableError, handlePrismaError } from '../prisma';
+import { InventoryBatch, StockMovement } from '../../types';
+import { findZoneForReference } from '../warehouseUtils';
+import { mapPrismaZone } from './zoneService';
+
+let batchSchemaEnsured = false;
+
+export function isGlobalBranchFilter(branchId?: string | null): boolean {
+  return !branchId || branchId === '*' || branchId === 'all-branches' || branchId === 'all' || branchId === 'branch-all';
+}
+
+export async function ensureBatchSchema(client?: any): Promise<void> {
+  if (batchSchemaEnsured) return;
+  const db = client || requireDatabase();
+  try {
+    await db.$executeRawUnsafe(
+      'ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS warehouse_zone TEXT'
+    ).catch(() => {});
+    await db.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS inventory_batches_sku_warehouse_zone_idx ON inventory_batches (sku, warehouse_zone)'
+    ).catch(() => {});
+    batchSchemaEnsured = true;
+  } catch (e) {
+    if (isDbUnreachableError(e)) {
+      handlePrismaError('ensureBatchSchema', e);
+    }
+    batchSchemaEnsured = true;
+  }
+}
+
+function mapBatchRecord(b: any): InventoryBatch {
+  return {
+    id: b.id,
+    sku: b.sku,
+    batchNo: b.batchNo,
+    receivedDate: b.receivedDate,
+    edition: b.edition || undefined,
+    costPrice: Number(b.costPrice),
+    sellingPrice: Number(b.sellingPrice),
+    totalQuantity: b.totalQuantity,
+    remainingQuantity: b.remainingQuantity,
+    warehouseZone: b.warehouseZone || undefined,
+    status: b.status as any,
+    grnNumber: b.grnNumber || undefined,
+    branchId: b.branchId || undefined,
+    branchName: b.branchName || undefined,
+    createdAt: b.createdAt ? b.createdAt.toISOString() : undefined,
+  };
+}
 
 export async function getBatches(includeOutOfStock = true, branchId?: string): Promise<InventoryBatch[]> {
   try {
     const db = requireDatabase();
+    await ensureBatchSchema(db);
     const whereClause: any = {};
     if (!includeOutOfStock) {
       whereClause.remainingQuantity = { gt: 0 };
     }
-    if (branchId && branchId !== '*') {
+    if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
@@ -25,22 +73,7 @@ export async function getBatches(includeOutOfStock = true, branchId?: string): P
       ],
     });
 
-    return dbBatches.map(b => ({
-      id: b.id,
-      sku: b.sku,
-      batchNo: b.batchNo,
-      receivedDate: b.receivedDate,
-      edition: b.edition || undefined,
-      costPrice: Number(b.costPrice),
-      sellingPrice: Number(b.sellingPrice),
-      totalQuantity: b.totalQuantity,
-      remainingQuantity: b.remainingQuantity,
-      status: b.status as any,
-      grnNumber: b.grnNumber || undefined,
-      branchId: b.branchId || undefined,
-      branchName: b.branchName || undefined,
-      createdAt: b.createdAt ? b.createdAt.toISOString() : undefined,
-    }));
+    return dbBatches.map(mapBatchRecord);
   } catch (error) {
     handlePrismaError('getBatches', error);
   }
@@ -52,6 +85,7 @@ export async function getActiveBatchesForSku(sku: string): Promise<InventoryBatc
 
   try {
     const db = requireDatabase();
+    await ensureBatchSchema(db);
     const dbBatches = await db.inventoryBatch.findMany({
       where: {
         sku: { equals: normSku, mode: 'insensitive' },
@@ -64,22 +98,7 @@ export async function getActiveBatchesForSku(sku: string): Promise<InventoryBatc
       ],
     });
 
-    return dbBatches.map(b => ({
-      id: b.id,
-      sku: b.sku,
-      batchNo: b.batchNo,
-      receivedDate: b.receivedDate,
-      edition: b.edition || undefined,
-      costPrice: Number(b.costPrice),
-      sellingPrice: Number(b.sellingPrice),
-      totalQuantity: b.totalQuantity,
-      remainingQuantity: b.remainingQuantity,
-      status: b.status as any,
-      grnNumber: b.grnNumber || undefined,
-      branchId: b.branchId || undefined,
-      branchName: b.branchName || undefined,
-      createdAt: b.createdAt ? b.createdAt.toISOString() : undefined,
-    }));
+    return dbBatches.map(mapBatchRecord);
   } catch (error) {
     handlePrismaError('getActiveBatchesForSku', error);
   }
@@ -190,3 +209,558 @@ export async function deductBatchesInTransaction(
     }
   }
 }
+
+function makeValidationError(message: string, status = 400): Error {
+  const err: any = new Error(message);
+  err.status = status;
+  return err;
+}
+
+export interface TransferZoneStockInput {
+  sku: string;
+  fromZone: string;
+  toZone: string;
+  qty: number;
+  batchNo?: string;
+  operator?: string;
+  operatorRole?: string;
+  branchId?: string;
+  branchName?: string;
+}
+
+export async function transferZoneStockService(input: TransferZoneStockInput): Promise<{
+  movement: StockMovement;
+  fromZoneCode: string;
+  toZoneCode: string;
+  transferredQty: number;
+}> {
+  const cleanSku = (input.sku || '').trim();
+  const qty = Math.floor(Number(input.qty));
+  const requestedBatchNo = (input.batchNo || '').trim();
+
+  if (!cleanSku) throw makeValidationError('Product SKU is required.');
+  if (!input.fromZone?.trim()) throw makeValidationError('Source storage zone is required.');
+  if (!input.toZone?.trim()) throw makeValidationError('Destination storage zone is required.');
+  if (!Number.isFinite(qty) || qty < 1) {
+    throw makeValidationError('Transfer quantity must be an integer of at least 1.');
+  }
+
+  try {
+    const db = requireDatabase();
+    await ensureBatchSchema(db);
+
+    return await db.$transaction(async tx => {
+      const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+      const allZones = dbZones.map(mapPrismaZone);
+
+      const prod = await tx.product.findFirst({
+        where: {
+          sku: { equals: cleanSku, mode: 'insensitive' },
+          isDeleted: false,
+        },
+      });
+      if (!prod) throw makeValidationError(`Product with SKU "${cleanSku}" was not found.`, 404);
+
+      const fromZoneObj = findZoneForReference(input.fromZone, allZones, prod.branchId);
+      const toZoneObj = findZoneForReference(input.toZone, allZones, prod.branchId);
+      if (!fromZoneObj) throw makeValidationError(`Source zone "${input.fromZone}" does not exist.`);
+      if (!toZoneObj) throw makeValidationError(`Destination zone "${input.toZone}" does not exist.`);
+      if (fromZoneObj.id === toZoneObj.id) {
+        throw makeValidationError('Source and destination storage zones must be different.');
+      }
+
+      const activeBatches = await tx.inventoryBatch.findMany({
+        where: {
+          sku: { equals: prod.sku, mode: 'insensitive' },
+          remainingQuantity: { gt: 0 },
+        },
+        orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+
+      const totalActiveBatchRem = activeBatches.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
+      const unbatchedRemainder = Math.max(0, Number(prod.stock || 0) - totalActiveBatchRem);
+      const prodPrimaryZone = findZoneForReference(prod.warehouseZone, allZones, prod.branchId);
+
+      // Materialize legacy unbatched product stock into a real InventoryBatch so partial transfers split cleanly
+      if (unbatchedRemainder > 0 && prodPrimaryZone?.id === fromZoneObj.id) {
+        const legacyBatchNo =
+          (prod.batchNo || '').trim() ||
+          `BAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const materialized = await tx.inventoryBatch.create({
+          data: {
+            id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+            sku: prod.sku,
+            batchNo: legacyBatchNo,
+            receivedDate: new Date().toISOString().slice(0, 10),
+            costPrice: Number(prod.cost) || 0,
+            sellingPrice: Number(prod.price) || 0,
+            totalQuantity: unbatchedRemainder,
+            remainingQuantity: unbatchedRemainder,
+            warehouseZone: fromZoneObj.code,
+            status: unbatchedRemainder > 5 ? 'in_stock' : 'low_stock',
+            branchId: prod.branchId || fromZoneObj.branchId || null,
+            branchName: prod.branchName || fromZoneObj.branchName || null,
+          },
+        });
+        activeBatches.push(materialized);
+      }
+
+      let sourceBatches = activeBatches.filter((b: any) => {
+        const resolved = findZoneForReference(
+          b.warehouseZone || prod.warehouseZone,
+          allZones,
+          b.branchId || prod.branchId
+        );
+        return resolved?.id === fromZoneObj.id;
+      });
+
+      if (requestedBatchNo) {
+        sourceBatches = sourceBatches.filter(
+          (b: any) => (b.batchNo || '').trim().toLowerCase() === requestedBatchNo.toLowerCase()
+        );
+      }
+
+      const availableSourceQty = sourceBatches.reduce(
+        (sum: number, b: any) => sum + Number(b.remainingQuantity || 0),
+        0
+      );
+
+      if (availableSourceQty < qty) {
+        const batchHint = requestedBatchNo ? ` (batch ${requestedBatchNo})` : '';
+        throw makeValidationError(
+          `Insufficient stock in ${fromZoneObj.code}${batchHint}. Available: ${availableSourceQty}, requested: ${qty}.`
+        );
+      }
+
+      // 1. Deduct only requested qty from source zone batches
+      let remainingToMove = qty;
+      const deductedChunks: Array<{ batch: any; qty: number }> = [];
+
+      for (const src of sourceBatches) {
+        if (remainingToMove <= 0) break;
+        const take = Math.min(remainingToMove, Number(src.remainingQuantity));
+        if (take <= 0) continue;
+
+        const newRem = Number(src.remainingQuantity) - take;
+        const newStatus = newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock';
+
+        await tx.inventoryBatch.update({
+          where: { id: src.id },
+          data: {
+            remainingQuantity: newRem,
+            status: newStatus,
+            warehouseZone: fromZoneObj.code,
+          },
+        });
+
+        deductedChunks.push({ batch: src, qty: take });
+        remainingToMove -= take;
+      }
+
+      // 2. Credit destination zone batch allocation (scoped strictly to target batch + toZoneObj.code)
+      const allSkuBatches = await tx.inventoryBatch.findMany({
+        where: { sku: { equals: prod.sku, mode: 'insensitive' } },
+      });
+
+      for (const chunk of deductedChunks) {
+        const targetBatchNo = chunk.batch.batchNo;
+        const existingDest = allSkuBatches.find((b: any) => {
+          if ((b.batchNo || '').trim().toLowerCase() !== (targetBatchNo || '').trim().toLowerCase()) {
+            return false;
+          }
+          if (!b.warehouseZone) return false;
+          const bZone = findZoneForReference(b.warehouseZone, allZones, b.branchId || prod.branchId);
+          return bZone?.id === toZoneObj.id;
+        });
+
+        if (existingDest) {
+          const updatedRem = Number(existingDest.remainingQuantity || 0) + chunk.qty;
+          const updatedTotal = Math.max(updatedRem, Number(existingDest.totalQuantity || 0) + chunk.qty);
+          await tx.inventoryBatch.update({
+            where: { id: existingDest.id },
+            data: {
+              remainingQuantity: updatedRem,
+              totalQuantity: updatedTotal,
+              warehouseZone: toZoneObj.code,
+              status: updatedRem > 5 ? 'in_stock' : 'low_stock',
+            },
+          });
+        } else {
+          await tx.inventoryBatch.create({
+            data: {
+              id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              sku: prod.sku,
+              batchNo: targetBatchNo,
+              receivedDate: chunk.batch.receivedDate || new Date().toISOString().slice(0, 10),
+              edition: chunk.batch.edition || null,
+              costPrice: Number(chunk.batch.costPrice ?? prod.cost ?? 0),
+              sellingPrice: Number(chunk.batch.sellingPrice ?? prod.price ?? 0),
+              totalQuantity: chunk.qty,
+              remainingQuantity: chunk.qty,
+              warehouseZone: toZoneObj.code,
+              status: chunk.qty > 5 ? 'in_stock' : 'low_stock',
+              grnNumber: chunk.batch.grnNumber || null,
+              branchId: prod.branchId || toZoneObj.branchId || null,
+              branchName: prod.branchName || toZoneObj.branchName || null,
+            },
+          });
+        }
+      }
+
+      // Check how much remains in fromZone across all batches for this SKU after deduction
+      const postBatches = await tx.inventoryBatch.findMany({
+        where: { sku: { equals: prod.sku, mode: 'insensitive' }, remainingQuantity: { gt: 0 } },
+      });
+      const remainingInFromZone = postBatches
+        .filter((b: any) => {
+          const resolved = findZoneForReference(b.warehouseZone || prod.warehouseZone, allZones, b.branchId || prod.branchId);
+          return resolved?.id === fromZoneObj.id;
+        })
+        .reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
+
+      // Update primary product.warehouseZone only to canonicalize or shift if source zone is now empty
+      if (prodPrimaryZone?.id === fromZoneObj.id) {
+        await tx.product.update({
+          where: { id: prod.id },
+          data: {
+            warehouseZone: remainingInFromZone === 0 ? toZoneObj.code : fromZoneObj.code,
+            lastUpdated: new Date(),
+          },
+        });
+      }
+
+      const refNo = `TR-${Date.now().toString().slice(-6)}`;
+      const batchSummary =
+        requestedBatchNo ||
+        deductedChunks.map(c => c.batch.batchNo).filter(Boolean).join(', ') ||
+        prod.batchNo ||
+        null;
+
+      const movBranchId =
+        !isGlobalBranchFilter(input.branchId)
+          ? input.branchId
+          : prod.branchId || toZoneObj.branchId || fromZoneObj.branchId || null;
+      const movBranchName =
+        (!isGlobalBranchFilter(input.branchId) && input.branchName)
+          ? input.branchName
+          : prod.branchName || toZoneObj.branchName || fromZoneObj.branchName || null;
+
+      const dbMov = await tx.stockMovement.create({
+        data: {
+          id: `mov-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          type: 'zone_transfer',
+          sku: prod.sku,
+          productName: prod.name,
+          qtyDelta: qty,
+          fromZone: fromZoneObj.code,
+          toZone: toZoneObj.code,
+          branchId: movBranchId,
+          branchName: movBranchName,
+          timestamp: new Date(),
+          operator: input.operator || 'Store Operator',
+          referenceNo: refNo,
+          batchNo: batchSummary,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          staffName: input.operator || 'Store Operator',
+          role: input.operatorRole || 'Store Staff',
+          branch: movBranchName || 'All Branches',
+          branchId: movBranchId,
+          action: 'Stock Zone Transfer',
+          module: 'Inventory',
+          referenceNo: refNo,
+          details: `Transferred ${qty} unit(s) of ${prod.name} (${prod.sku}) from ${fromZoneObj.code} to ${toZoneObj.code}${batchSummary ? ` [Batch: ${batchSummary}]` : ''}`,
+          timestamp: new Date(),
+        },
+      });
+
+      const movement: StockMovement = {
+        id: dbMov.id,
+        type: dbMov.type as any,
+        sku: dbMov.sku,
+        productName: dbMov.productName,
+        qtyDelta: dbMov.qtyDelta,
+        fromZone: dbMov.fromZone || undefined,
+        toZone: dbMov.toZone || undefined,
+        branchId: dbMov.branchId || undefined,
+        branchName: dbMov.branchName || undefined,
+        timestamp: dbMov.timestamp.toISOString(),
+        operator: dbMov.operator || '',
+        referenceNo: dbMov.referenceNo || '',
+        batchNo: dbMov.batchNo || undefined,
+      };
+
+      return {
+        movement,
+        fromZoneCode: fromZoneObj.code,
+        toZoneCode: toZoneObj.code,
+        transferredQty: qty,
+      };
+    });
+  } catch (error) {
+    handlePrismaError('transferZoneStockService', error);
+  }
+}
+
+export interface AdjustBatchStockInput {
+  sku: string;
+  zone: string;
+  qtyDelta: number;
+  reason?: string;
+  batchNo?: string;
+  operator?: string;
+  operatorRole?: string;
+  branchId?: string;
+  branchName?: string;
+}
+
+export async function adjustBatchStockService(input: AdjustBatchStockInput): Promise<{
+  movement: StockMovement;
+  zoneCode: string;
+  newStock: number;
+}> {
+  const cleanSku = (input.sku || '').trim();
+  const qtyDelta = Math.trunc(Number(input.qtyDelta));
+  const requestedBatchNo = (input.batchNo || '').trim();
+
+  if (!cleanSku) throw makeValidationError('Product SKU is required.');
+  if (!input.zone?.trim()) throw makeValidationError('Storage zone is required.');
+  if (!Number.isFinite(qtyDelta) || qtyDelta === 0) {
+    throw makeValidationError('Adjustment quantity delta must be a non-zero integer.');
+  }
+
+  try {
+    const db = requireDatabase();
+    await ensureBatchSchema(db);
+
+    return await db.$transaction(async tx => {
+      const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+      const allZones = dbZones.map(mapPrismaZone);
+
+      const prod = await tx.product.findFirst({
+        where: {
+          sku: { equals: cleanSku, mode: 'insensitive' },
+          isDeleted: false,
+        },
+      });
+      if (!prod) throw makeValidationError(`Product with SKU "${cleanSku}" was not found.`, 404);
+
+      const zoneObj = findZoneForReference(input.zone, allZones, prod.branchId);
+      if (!zoneObj) throw makeValidationError(`Storage zone "${input.zone}" does not exist.`);
+
+      const activeBatches = await tx.inventoryBatch.findMany({
+        where: {
+          sku: { equals: prod.sku, mode: 'insensitive' },
+          remainingQuantity: { gt: 0 },
+        },
+        orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+
+      const totalActiveBatchRem = activeBatches.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
+      const unbatchedRemainder = Math.max(0, Number(prod.stock || 0) - totalActiveBatchRem);
+      const prodPrimaryZone = findZoneForReference(prod.warehouseZone, allZones, prod.branchId);
+
+      let usedBatchNo = requestedBatchNo || prod.batchNo || undefined;
+
+      if (qtyDelta < 0) {
+        const absDelta = Math.abs(qtyDelta);
+        if (unbatchedRemainder > 0 && prodPrimaryZone?.id === zoneObj.id) {
+          const legacyBatchNo =
+            (prod.batchNo || '').trim() ||
+            `BAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+          const materialized = await tx.inventoryBatch.create({
+            data: {
+              id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+              sku: prod.sku,
+              batchNo: legacyBatchNo,
+              receivedDate: new Date().toISOString().slice(0, 10),
+              costPrice: Number(prod.cost) || 0,
+              sellingPrice: Number(prod.price) || 0,
+              totalQuantity: unbatchedRemainder,
+              remainingQuantity: unbatchedRemainder,
+              warehouseZone: zoneObj.code,
+              status: unbatchedRemainder > 5 ? 'in_stock' : 'low_stock',
+              branchId: prod.branchId || zoneObj.branchId || null,
+              branchName: prod.branchName || zoneObj.branchName || null,
+            },
+          });
+          activeBatches.push(materialized);
+        }
+
+        let zoneBatches = activeBatches.filter((b: any) => {
+          const resolved = findZoneForReference(b.warehouseZone || prod.warehouseZone, allZones, b.branchId || prod.branchId);
+          return resolved?.id === zoneObj.id;
+        });
+
+        if (requestedBatchNo) {
+          zoneBatches = zoneBatches.filter(
+            (b: any) => (b.batchNo || '').trim().toLowerCase() === requestedBatchNo.toLowerCase()
+          );
+        }
+
+        const availableInZone = zoneBatches.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
+        if (availableInZone < absDelta || Number(prod.stock || 0) < absDelta) {
+          throw makeValidationError(
+            `Insufficient stock in ${zoneObj.code} for deduction. Available: ${Math.min(availableInZone, Number(prod.stock || 0))}, requested: ${absDelta}.`
+          );
+        }
+
+        let remToDeduct = absDelta;
+        const touchedBatches: string[] = [];
+        for (const zb of zoneBatches) {
+          if (remToDeduct <= 0) break;
+          const take = Math.min(remToDeduct, Number(zb.remainingQuantity));
+          if (take <= 0) continue;
+          const newRem = Number(zb.remainingQuantity) - take;
+          await tx.inventoryBatch.update({
+            where: { id: zb.id },
+            data: {
+              remainingQuantity: newRem,
+              warehouseZone: zoneObj.code,
+              status: newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock',
+            },
+          });
+          if (zb.batchNo) touchedBatches.push(zb.batchNo);
+          remToDeduct -= take;
+        }
+        if (touchedBatches.length > 0) usedBatchNo = touchedBatches.join(', ');
+      } else {
+        // Positive stock adjustment into zoneObj.code
+        const allSkuBatches = await tx.inventoryBatch.findMany({
+          where: { sku: { equals: prod.sku, mode: 'insensitive' } },
+          orderBy: [{ receivedDate: 'desc' }, { createdAt: 'desc' }],
+        });
+
+        const matchingBatch = allSkuBatches.find((b: any) => {
+          const bZone = b.warehouseZone
+            ? findZoneForReference(b.warehouseZone, allZones, b.branchId || prod.branchId)
+            : prodPrimaryZone;
+          if (bZone?.id !== zoneObj.id) return false;
+          if (requestedBatchNo) {
+            return (b.batchNo || '').trim().toLowerCase() === requestedBatchNo.toLowerCase();
+          }
+          return true;
+        });
+
+        if (matchingBatch) {
+          const newRem = Number(matchingBatch.remainingQuantity || 0) + qtyDelta;
+          const newTotal = Math.max(newRem, Number(matchingBatch.totalQuantity || 0) + qtyDelta);
+          await tx.inventoryBatch.update({
+            where: { id: matchingBatch.id },
+            data: {
+              remainingQuantity: newRem,
+              totalQuantity: newTotal,
+              warehouseZone: zoneObj.code,
+              status: newRem > 5 ? 'in_stock' : 'low_stock',
+            },
+          });
+          usedBatchNo = matchingBatch.batchNo;
+        } else {
+          const newBatchNo =
+            requestedBatchNo ||
+            prod.batchNo ||
+            `BAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+          await tx.inventoryBatch.create({
+            data: {
+              id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              sku: prod.sku,
+              batchNo: newBatchNo,
+              receivedDate: new Date().toISOString().slice(0, 10),
+              costPrice: Number(prod.cost) || 0,
+              sellingPrice: Number(prod.price) || 0,
+              totalQuantity: qtyDelta,
+              remainingQuantity: qtyDelta,
+              warehouseZone: zoneObj.code,
+              status: qtyDelta > 5 ? 'in_stock' : 'low_stock',
+              branchId: prod.branchId || zoneObj.branchId || null,
+              branchName: prod.branchName || zoneObj.branchName || null,
+            },
+          });
+          usedBatchNo = newBatchNo;
+        }
+      }
+
+      const newStock = Math.max(0, Number(prod.stock || 0) + qtyDelta);
+      const newStatus = newStock === 0 ? 'out_of_stock' : newStock <= (prod.minStock || 5) ? 'low_stock' : 'in_stock';
+      await tx.product.update({
+        where: { id: prod.id },
+        data: {
+          stock: newStock,
+          status: newStatus,
+          ...(prod.stock <= 0 && qtyDelta > 0 ? { warehouseZone: zoneObj.code } : {}),
+          lastUpdated: new Date(),
+        },
+      });
+
+      const refNo = (input.reason || '').trim() || `ADJ-${Date.now().toString().slice(-6)}`;
+      const movBranchId =
+        !isGlobalBranchFilter(input.branchId)
+          ? input.branchId
+          : prod.branchId || zoneObj.branchId || null;
+      const movBranchName =
+        (!isGlobalBranchFilter(input.branchId) && input.branchName)
+          ? input.branchName
+          : prod.branchName || zoneObj.branchName || null;
+
+      const dbMov = await tx.stockMovement.create({
+        data: {
+          id: `mov-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          type: 'shrinkage_adjustment',
+          sku: prod.sku,
+          productName: prod.name,
+          qtyDelta,
+          fromZone: qtyDelta < 0 ? zoneObj.code : null,
+          toZone: qtyDelta > 0 ? zoneObj.code : null,
+          branchId: movBranchId,
+          branchName: movBranchName,
+          timestamp: new Date(),
+          operator: input.operator || 'Store Operator',
+          referenceNo: refNo,
+          batchNo: usedBatchNo || null,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          staffName: input.operator || 'Store Operator',
+          role: input.operatorRole || 'Store Staff',
+          branch: movBranchName || 'All Branches',
+          branchId: movBranchId,
+          action: 'Stock Adjustment',
+          module: 'Inventory',
+          referenceNo: refNo,
+          details: `Adjusted ${prod.name} (${prod.sku}) by ${qtyDelta > 0 ? `+${qtyDelta}` : qtyDelta} unit(s) in ${zoneObj.code}. Reason: ${refNo}`,
+          timestamp: new Date(),
+        },
+      });
+
+      return {
+        movement: {
+          id: dbMov.id,
+          type: dbMov.type as any,
+          sku: dbMov.sku,
+          productName: dbMov.productName,
+          qtyDelta: dbMov.qtyDelta,
+          fromZone: dbMov.fromZone || undefined,
+          toZone: dbMov.toZone || undefined,
+          branchId: dbMov.branchId || undefined,
+          branchName: dbMov.branchName || undefined,
+          timestamp: dbMov.timestamp.toISOString(),
+          operator: dbMov.operator || '',
+          referenceNo: dbMov.referenceNo || '',
+          batchNo: dbMov.batchNo || undefined,
+        },
+        zoneCode: zoneObj.code,
+        newStock,
+      };
+    });
+  } catch (error) {
+    handlePrismaError('adjustBatchStockService', error);
+  }
+}
+

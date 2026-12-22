@@ -34,7 +34,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { generateEan13Barcode } from '../../lib/barcodeUtils';
-import { getEffectiveProductPrice, getEffectiveBatchNo } from '../../lib/warehouseUtils';
+import { getEffectiveProductPrice, getEffectiveBatchNo, findZoneForReference } from '../../lib/warehouseUtils';
 import { isBranchAdmin } from '../../lib/authUtils';
 import { BulkProductImportModal } from './BulkProductImportModal';
 
@@ -425,7 +425,7 @@ export const ProductManagement: React.FC = () => {
     cost: '' as any,
     stock: '' as any,
     minStock: '' as any,
-    warehouseZone: zones[0]?.name || 'Zone A — Main Retail Floor',
+    warehouseZone: zones[0]?.code || 'ZA-01',
     batchNo: '',
     barcode: '',
     imageUrl: '',
@@ -434,6 +434,16 @@ export const ProductManagement: React.FC = () => {
     rating: 5.0,
     description: ''
   });
+
+  useEffect(() => {
+    if (
+      activeDrawer === 'new' &&
+      zones.length > 0 &&
+      !findZoneForReference(formData.warehouseZone, zones, currentBranch?.id)
+    ) {
+      setFormData(prev => ({ ...prev, warehouseZone: zones[0].code }));
+    }
+  }, [activeDrawer, zones, formData.warehouseZone, currentBranch?.id]);
 
   const categories = useMemo(() => {
     const cats = new Set([...products.map(p => p.category), ...(dbCategories || []).map(c => c.name)]);
@@ -525,7 +535,7 @@ export const ProductManagement: React.FC = () => {
         taxRate: '' as any,
         stock: '' as any,
         minStock: '' as any,
-        warehouseZone: zones[0]?.name || 'Zone A — Main Retail Floor',
+        warehouseZone: zones[0]?.code || 'ZA-01',
         batchNo: autoBatchNo,
         barcode: autoBarcode,
         imageUrl: '',
@@ -535,7 +545,12 @@ export const ProductManagement: React.FC = () => {
         description: ''
       });
     } else {
-      setFormData({ ...item, taxRate: item.taxRate ?? 5 });
+      const resolvedZoneCode =
+        findZoneForReference(item.warehouseZone, zones, item.branchId || currentBranch?.id)?.code ||
+        item.warehouseZone ||
+        zones[0]?.code ||
+        '';
+      setFormData({ ...item, warehouseZone: resolvedZoneCode, taxRate: item.taxRate ?? 5 });
     }
     setActiveDrawer(item);
   };
@@ -590,7 +605,11 @@ export const ProductManagement: React.FC = () => {
         taxRate: taxRateVal,
         stock: stockVal,
         minStock: minVal,
-        warehouseZone: formData.warehouseZone || 'Zone A',
+        warehouseZone:
+          findZoneForReference(formData.warehouseZone, zones, currentBranch?.id)?.code ||
+          formData.warehouseZone ||
+          zones[0]?.code ||
+          'ZA-01',
         batchNo: formData.batchNo || '',
         barcode: resolvedBarcode,
         imageUrl: formData.imageUrl || 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=500&auto=format&fit=crop&q=80',
@@ -969,9 +988,20 @@ export const ProductManagement: React.FC = () => {
                           <div className="text-[10px] text-slate-400 mt-0.5 truncate">Min: {prod.minStock}</div>
                         </td>
                         <td className="p-4 sm:p-5 border-r border-b border-[#E5E7EB] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate" title={prod.warehouseZone}>
-                            {(prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor'}
-                          </div>
+                          {(() => {
+                            const resolvedZone = findZoneForReference(prod.warehouseZone, zones, prod.branchId);
+                            const label = resolvedZone
+                              ? `${resolvedZone.code} • ${resolvedZone.name.split('—')[0].trim()}`
+                              : ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                            return (
+                              <div
+                                className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate"
+                                title={resolvedZone ? `${resolvedZone.code} — ${resolvedZone.name}` : prod.warehouseZone}
+                              >
+                                {label}
+                              </div>
+                            );
+                          })()}
                           <div className="text-[10px] text-slate-400 mt-0.5 truncate">Batch: {effectiveBatchNo}</div>
                         </td>
                         <td className="p-4 sm:p-5 border-b border-[#E5E7EB] dark:border-slate-800 text-right">
@@ -1074,7 +1104,12 @@ export const ProductManagement: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-[10px] text-slate-400 text-right">
-                        {(prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor'}
+                        {(() => {
+                          const resolvedZone = findZoneForReference(prod.warehouseZone, zones, prod.branchId);
+                          return resolvedZone
+                            ? resolvedZone.code
+                            : ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                        })()}
                       </span>
                     </div>
                   </div>
@@ -1221,16 +1256,16 @@ export const ProductManagement: React.FC = () => {
                       <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Warehouse Zone</label>
                       <select
                         value={
-                          zones.find(z => z.name === formData.warehouseZone || z.code === formData.warehouseZone || z.id === formData.warehouseZone)?.name ||
+                          findZoneForReference(formData.warehouseZone, zones, formData.branchId || currentBranch?.id)?.code ||
                           formData.warehouseZone ||
-                          zones[0]?.name ||
+                          zones[0]?.code ||
                           ''
                         }
                         onChange={e => setFormData({ ...formData, warehouseZone: e.target.value })}
                         className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       >
                         {zones.map(z => (
-                          <option key={z.id} value={z.name}>
+                          <option key={z.id} value={z.code}>
                             {z.code} • {z.name}
                           </option>
                         ))}

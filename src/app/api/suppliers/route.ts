@@ -6,6 +6,7 @@ import {
   deleteSupplierService,
 } from '@/lib/services/supplierService';
 import { formatApiError } from '@/lib/prisma';
+import { isSameOriginRequest, resolveDeletedByActor } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -60,16 +61,20 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    if (!isSameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
     const url = new URL(req.url);
     const id = url.searchParams.get('id');
+    const deletedBy = resolveDeletedByActor(req, url.searchParams.get('deletedBy'));
     if (!id) {
       return NextResponse.json({ success: false, error: 'Supplier ID is required' }, { status: 400 });
     }
-    const success = await deleteSupplierService(id);
+    const success = await deleteSupplierService(id, deletedBy);
     if (!success) {
       return NextResponse.json({ success: false, dbConnected: true, error: 'Supplier not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, dbConnected: true });
+    return NextResponse.json({ success: true, dbConnected: true, movedToRecycleBin: true });
   } catch (error) {
     const formatted = formatApiError(error, 'Failed to delete supplier.');
     return NextResponse.json(formatted.body, { status: formatted.status });

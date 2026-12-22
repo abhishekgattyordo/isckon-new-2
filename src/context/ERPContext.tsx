@@ -78,6 +78,7 @@ interface ERPContextType {
   refreshProducts: () => Promise<Product[]>;
   categories: CategoryItem[];
   addCategory: (data: Partial<CategoryItem>) => Promise<CategoryItem>;
+  deleteCategory: (id: string) => Promise<boolean>;
   inwardNotes: MaterialInwardNote[];
   addInwardNote: (note: Omit<MaterialInwardNote, 'id'>) => Promise<void> | void;
   updateInwardNote: (id: string, updates: Partial<MaterialInwardNote>) => Promise<void>;
@@ -92,9 +93,10 @@ interface ERPContextType {
   setBatches: React.Dispatch<React.SetStateAction<InventoryBatch[]>>;
   refreshBatches: () => Promise<InventoryBatch[]>;
   zones: WarehouseZone[];
-  addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => void;
-  updateZone: (id: string, updates: Partial<WarehouseZone>) => void;
-  deleteZone: (id: string) => void;
+  fetchNextZoneCode: () => Promise<string | null>;
+  addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => Promise<WarehouseZone | null>;
+  updateZone: (id: string, updates: Partial<WarehouseZone>) => Promise<WarehouseZone | null>;
+  deleteZone: (id: string) => Promise<boolean>;
   orders: POSOrder[];
   addOrder: (order: Omit<POSOrder, 'id'>) => void;
   transferStock: (sku: string, fromZone: string, toZone: string, qty: number, batchNo: string, refNo: string) => void;
@@ -310,6 +312,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const activeFetchIdRef = React.useRef<number>(0);
   const hasSyncedUsersFromServerRef = React.useRef<boolean>(false);
+  const sessionTokenRef = React.useRef<string | null>(null);
+
+  const authHeaders = React.useCallback((extra?: Record<string, string>): Record<string, string> => {
+    const headers: Record<string, string> = { ...(extra || {}) };
+    if (sessionTokenRef.current) {
+      headers['Authorization'] = `Bearer ${sessionTokenRef.current}`;
+    }
+    return headers;
+  }, []);
 
   const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [allInwardNotes, setAllInwardNotes] = useState<MaterialInwardNote[]>([]);
@@ -321,9 +332,53 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allMovements, setAllMovements] = useState<StockMovement[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [allocations, setAllocations] = useState<EventAllocation[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
+  const [salesTags, setSalesTags] = useState<SalesTag[]>([]);
+
+  const [user, setUser] = useState<UserProfile>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('iskcon_erp_user');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (parsed && parsed.name) {
+            const isEventUser = parsed.role === 'Event Staff / Stall Manager' || isEventStaff(parsed);
+            const perms = Array.isArray(parsed.permissions) && parsed.permissions.length > 0
+              ? [...parsed.permissions]
+              : (getDefaultPermissionsForRole(parsed.role) as ModuleType[]);
+
+            const updatedUser = sanitizeUserForClient({
+              ...parsed,
+              permissions: isEventUser ? perms.filter(p => p === 'events' || p === 'pos') : perms
+            });
+            localStorage.setItem('iskcon_erp_user', JSON.stringify(updatedUser));
+            return updatedUser;
+          }
+        } catch (e) {}
+      }
+    }
+    return EMPTY_USER;
+  });
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+
+  const userRef = React.useRef(user);
+  userRef.current = user;
 
   const [activeStall, setActiveStall] = useState<EventStall | null>(null);
   const [isStallRestricted, setIsStallRestricted] = useState<boolean>(false);
+
+  const isUserAssignedToEvent = React.useCallback((evt: SalesEvent, targetUser?: UserProfile | null): boolean => {
+    if (!evt || !targetUser) return false;
+    const uid = (targetUser.id || '').trim();
+    const uemail = (targetUser.email || '').trim().toLowerCase();
+    if (!uid && !uemail) return false;
+    return (evt.stalls || []).some(s =>
+      (uid && s.managerId && s.managerId.trim() === uid) ||
+      (uemail && s.managerEmail && s.managerEmail.trim().toLowerCase() === uemail)
+    );
+  }, []);
 
   // Strict & Robust Branch Matcher
   const isItemInActiveBranch = React.useCallback((item: any, branch: Branch): boolean => {
@@ -361,9 +416,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   }, []);
 
-  // Filtered collections strictly scoped to the active currentBranch with strict deduplication
+  // Filtered collections strictly scoped to the active currentBranch (with stall-allocation & assigned-event bypass)
   const products = React.useMemo(() => {
-    const branchItems = allProducts.filter(p => isItemInActiveBranch(p, currentBranch));
+    const isStaffUser = isEventStaff(user);
+    const branchItems = allProducts.filter(p =>
+      isStaffUser || Boolean(p?.stallAllocation) || isItemInActiveBranch(p, currentBranch)
+    );
     const seen = new Set<string>();
     const deduplicated: Product[] = [];
     for (const p of branchItems) {
@@ -374,19 +432,25 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     return deduplicated;
-  }, [allProducts, currentBranch, isItemInActiveBranch]);
+  }, [allProducts, currentBranch, isItemInActiveBranch, user]);
 
   const inwardNotes = React.useMemo(() => {
     return allInwardNotes.filter(n => isItemInActiveBranch(n, currentBranch));
   }, [allInwardNotes, currentBranch, isItemInActiveBranch]);
 
   const orders = React.useMemo(() => {
+    if (isEventStaff(user)) return allOrders;
     return allOrders.filter(o => isItemInActiveBranch(o, currentBranch));
-  }, [allOrders, currentBranch, isItemInActiveBranch]);
+  }, [allOrders, currentBranch, isItemInActiveBranch, user]);
 
   const events = React.useMemo(() => {
-    return allEvents.filter(e => isItemInActiveBranch(e, currentBranch));
-  }, [allEvents, currentBranch, isItemInActiveBranch]);
+    const isStaffUser = isEventStaff(user);
+    return allEvents.filter(e => {
+      if (isUserAssignedToEvent(e, user)) return true;
+      if (isStaffUser) return false;
+      return isItemInActiveBranch(e, currentBranch);
+    });
+  }, [allEvents, currentBranch, isItemInActiveBranch, user, isUserAssignedToEvent]);
 
   const zones = React.useMemo(() => {
     return allZones.filter(z => isItemInActiveBranch(z, currentBranch));
@@ -460,16 +524,20 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setEvents = (action: React.SetStateAction<SalesEvent[]>) => {
+    const isStaffUser = isEventStaff(user);
+    const inCurrentScope = (e: SalesEvent) =>
+      isUserAssignedToEvent(e, user) || (!isStaffUser && isItemInActiveBranch(e, currentBranch));
+
     if (typeof action === 'function') {
       setAllEvents(prevAll => {
-        const branchSubset = prevAll.filter(e => isItemInActiveBranch(e, currentBranch));
-        const nonBranchSubset = prevAll.filter(e => !isItemInActiveBranch(e, currentBranch));
+        const branchSubset = prevAll.filter(inCurrentScope);
+        const nonBranchSubset = prevAll.filter(e => !inCurrentScope(e));
         const updated = action(branchSubset);
         return [...updated, ...nonBranchSubset];
       });
     } else {
       setAllEvents(prevAll => {
-        const nonBranchSubset = prevAll.filter(e => !isItemInActiveBranch(e, currentBranch));
+        const nonBranchSubset = prevAll.filter(e => !inCurrentScope(e));
         return [...action, ...nonBranchSubset];
       });
     }
@@ -549,6 +617,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     quickNotification('Category Saved', `New category "${json.category.name}" saved permanently to master catalog.`, 'success');
     return json.category;
+  };
+
+  const deleteCategory = async (id: string): Promise<boolean> => {
+    const target = categories.find(c => c.id === id);
+    try {
+      const res = await fetch(
+        `/api/categories?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
+        { method: 'DELETE' }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        quickNotification('Category Delete Failed', json?.error || 'Could not delete category from PostgreSQL.', 'alert');
+        return false;
+      }
+      setCategories(prev => prev.filter(c => c.id !== id));
+      await fetchRecycleBin();
+      if (target) {
+        logActivity('Moved Category to Recycle Bin', 'products', id, `Moved category "${target.name}" to Recycle Bin.`);
+        quickNotification('Category Moved to Recycle Bin', `"${target.name}" moved to Recycle Bin. You can restore it anytime.`, 'warning');
+      }
+      return true;
+    } catch (e: any) {
+      quickNotification('Category Delete Failed', e?.message || 'Database error while deleting category.', 'alert');
+      return false;
+    }
   };
 
   const fetchRecycleBin = async () => {
@@ -741,9 +834,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const res = await fetch(`/api/branches?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
+      const res = await fetch(
+        `/api/branches?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
+        { method: 'DELETE' }
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         quickNotification('Branch Delete Failed', data?.error || 'Could not delete branch from the database.', 'alert');
@@ -758,7 +852,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       });
 
-      quickNotification('Branch Removed', 'The branch was deleted from the database.', 'warning');
+      await fetchRecycleBin();
+      quickNotification('Branch Moved to Recycle Bin', 'The branch was archived to the Recycle Bin and removed from active branches.', 'warning');
       return true;
     } catch (e: any) {
       console.error('Failed to delete branch on server:', e);
@@ -827,32 +922,95 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const fetchId = ++activeFetchIdRef.current;
     setIsInitialLoading(true);
 
+    const fetchJsonWithStatus = async (url: string, options?: RequestInit) => {
+      try {
+        const r = await fetch(url, options);
+        const data = await r.json().catch(() => ({ success: false }));
+        return { status: r.status, data };
+      } catch {
+        return { status: 0, data: { success: false } };
+      }
+    };
+
     const fetchAllData = async () => {
       try {
         const bId = currentBranch?.id;
         const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
-        const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
+        const branchHeaders = authHeaders(bId ? { 'x-branch-id': bId } : undefined);
+        const authOnlyHeaders = authHeaders();
 
-        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes, zonesRes, salesTagsRes] = await Promise.all([
-          fetch(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/users', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/recycle-bin', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/branches', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/barcodes${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/events/allocations', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/sales-tags', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
+        if (!isAuthenticated) {
+          const [usersWrap, branchesWrap, suppliersWrap, salesTagsWrap] = await Promise.all([
+            fetchJsonWithStatus('/api/users', { cache: 'no-store' }),
+            fetchJsonWithStatus('/api/branches', { cache: 'no-store' }),
+            fetchJsonWithStatus('/api/suppliers', { cache: 'no-store' }),
+            fetchJsonWithStatus('/api/sales-tags', { cache: 'no-store' }),
+          ]);
+          if (fetchId !== activeFetchIdRef.current) return;
+          if (usersWrap.data.success && Array.isArray(usersWrap.data.users)) {
+            hasSyncedUsersFromServerRef.current = true;
+            setUsers(usersWrap.data.users.map(sanitizeUserForClient));
+          }
+          if (branchesWrap.data.success && Array.isArray(branchesWrap.data.branches)) {
+            setBranches(branchesWrap.data.branches);
+          }
+          if (suppliersWrap.data.success && Array.isArray(suppliersWrap.data.suppliers)) {
+            setSuppliers(suppliersWrap.data.suppliers);
+          }
+          if (salesTagsWrap.data.success && Array.isArray(salesTagsWrap.data.salesTags)) {
+            setSalesTags(salesTagsWrap.data.salesTags);
+          }
+          setIsDbMode(Boolean(branchesWrap.data.dbConnected || usersWrap.data.dbConnected));
+          return;
+        }
+
+        const [auditWrap, productsWrap, inwardWrap, ordersWrap, eventsWrap, usersWrap, recycleWrap, branchesWrap, barcodesWrap, batchesWrap, allocsWrap, suppliersWrap, zonesWrap, salesTagsWrap] = await Promise.all([
+          fetchJsonWithStatus(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/users', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/recycle-bin', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/branches', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/barcodes${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/events/allocations', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/suppliers', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/sales-tags', { headers: authOnlyHeaders, cache: 'no-store' })
         ]);
 
         if (fetchId !== activeFetchIdRef.current) {
           return;
         }
+
+        // Recover gracefully if localStorage had iskcon_erp_auth=true without a valid server session cookie/token
+        if (eventsWrap.status === 401 || allocsWrap.status === 401) {
+          sessionTokenRef.current = null;
+          setIsAuthenticated(false);
+          setUser(EMPTY_USER);
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem('iskcon_erp_auth');
+            localStorage.removeItem('iskcon_erp_user');
+          }
+          return;
+        }
+
+        const auditRes = auditWrap.data;
+        const productsRes = productsWrap.data;
+        const inwardRes = inwardWrap.data;
+        const ordersRes = ordersWrap.data;
+        const eventsRes = eventsWrap.data;
+        const usersRes = usersWrap.data;
+        const recycleRes = recycleWrap.data;
+        const branchesRes = branchesWrap.data;
+        const barcodesRes = barcodesWrap.data;
+        const batchesRes = batchesWrap.data;
+        const allocsRes = allocsWrap.data;
+        const suppliersRes = suppliersWrap.data;
+        const zonesRes = zonesWrap.data;
+        const salesTagsRes = salesTagsWrap.data;
 
         if (salesTagsRes.success && Array.isArray(salesTagsRes.salesTags)) {
           setSalesTags(salesTagsRes.salesTags);
@@ -943,17 +1101,24 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
     fetchAllData();
-  }, [currentBranch?.id]);
+  }, [currentBranch?.id, isAuthenticated, user?.id, user?.email, authHeaders]);
 
 
   const fetchAllocations = async (eventId?: string): Promise<EventAllocation[]> => {
     try {
       const q = eventId ? `?eventId=${encodeURIComponent(eventId)}` : '';
-      const res = await fetch(`/api/events/allocations${q}`).then(r => r.json());
+      const res = await fetch(`/api/events/allocations${q}`, {
+        headers: authHeaders(),
+        cache: 'no-store',
+      }).then(r => r.json());
       if (res.success && Array.isArray(res.allocations)) {
-        setAllocations(res.allocations);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_allocations', JSON.stringify(res.allocations));
+        if (eventId) {
+          setAllocations(prev => {
+            const others = prev.filter(a => a.eventId !== eventId);
+            return [...others, ...res.allocations];
+          });
+        } else {
+          setAllocations(res.allocations);
         }
         return res.allocations;
       }
@@ -971,36 +1136,22 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isBook: boolean = false
   ) => {
     const normSku = (sku || '').trim().toUpperCase();
-    let updatedAlloc: EventAllocation | null = null;
+    let targetEventId: string | undefined;
 
-    setAllocations(prev => {
-      const updated = prev.map(a => {
+    setAllocations(prev =>
+      prev.map(a => {
         const aSku = (a.sku || '').trim().toUpperCase();
         if ((a.stallId === stallId || (!a.stallId && stallId)) && aSku === normSku) {
-          const newSold = (a.soldQty || 0) + quantity;
-          updatedAlloc = { ...a, soldQty: newSold };
-          return updatedAlloc;
+          targetEventId = a.eventId;
+          return { ...a, soldQty: (a.soldQty || 0) + quantity };
         }
         return a;
-      });
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_allocations', JSON.stringify(updated));
-      }
-      return updated;
-    });
+      })
+    );
 
-    if (updatedAlloc) {
-      fetch('/api/events/allocations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedAlloc)
-      }).catch(e => console.warn('Failed to sync stall allocation sale:', e));
-    }
-
-    if (updatedAlloc && (updatedAlloc as any).eventId) {
-      const eventId = (updatedAlloc as any).eventId;
+    if (targetEventId) {
       setAllEvents(prev => prev.map(evt => {
-        if (evt.id === eventId) {
+        if (evt.id === targetEventId) {
           return {
             ...evt,
             currentRevenue: (evt.currentRevenue || 0) + orderTotal,
@@ -1042,38 +1193,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
-  const [salesTags, setSalesTags] = useState<SalesTag[]>([]);
-  const [user, setUser] = useState<UserProfile>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_user');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (parsed && parsed.name) {
-            const isEventUser = parsed.role === 'Event Staff / Stall Manager' || isEventStaff(parsed);
-            const perms = Array.isArray(parsed.permissions) && parsed.permissions.length > 0
-              ? [...parsed.permissions]
-              : (getDefaultPermissionsForRole(parsed.role) as ModuleType[]);
-
-            const updatedUser = sanitizeUserForClient({
-              ...parsed,
-              permissions: isEventUser ? perms.filter(p => p === 'events' || p === 'pos') : perms
-            });
-            localStorage.setItem('iskcon_erp_user', JSON.stringify(updatedUser));
-            return updatedUser;
-          }
-        } catch (e) {}
-      }
-    }
-    return EMPTY_USER;
-  });
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-
-  const userRef = React.useRef(user);
-  userRef.current = user;
+  // User and auth states initialized at top of provider for hook dependency ordering
 
   // Keep active logged-in session RBAC, branch assignments, and active status synchronized with live server user list
   useEffect(() => {
@@ -1167,15 +1287,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [branches]);
 
   // Requirement 1: Session-Based Stall Mapping
-  // Cross-reference logged-in user's email with active event stall assignments and allocations
+  // Cross-reference logged-in user's ID and email with active event stall assignments and allocations
   useEffect(() => {
-    if (!user || !user.email) {
+    if (!user || (!user.email && !user.id)) {
       setIsStallRestricted(false);
       setActiveStall(null);
       return;
     }
 
-    const emailNorm = user.email.toLowerCase().trim();
+    const uid = (user.id || '').trim();
+    const emailNorm = (user.email || '').toLowerCase().trim();
     const isSuper = isSuperAdmin(user);
 
     // Collect all stalls from active events
@@ -1195,6 +1316,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: a.stallId,
           eventId: a.eventId,
           stallName: a.stallName || 'Event Stall',
+          managerId: a.managerId,
           managerName: user.name,
           managerContact: user.shift || '',
           managerEmail: a.managerEmail || user.email,
@@ -1202,8 +1324,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // Check if user is a designated stall manager
-    const matchingStalls = allStalls.filter(s => (s.managerEmail || '').toLowerCase().trim() === emailNorm);
+    // Check if user is a designated stall manager (match managerId OR case-insensitive managerEmail)
+    const matchingStalls = allStalls.filter(s =>
+      (uid && s.managerId && s.managerId.trim() === uid) ||
+      (emailNorm && (s.managerEmail || '').toLowerCase().trim() === emailNorm)
+    );
 
     if (!isSuper && matchingStalls.length > 0) {
       // Non-admin stall manager: strictly restrict to their assigned stall
@@ -1850,7 +1975,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existingNote = inwardNotes.find(n => n.id === id);
     setInwardNotes(prev => prev.filter(n => n.id !== id));
     try {
-      const res = await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user.name)}`, {
+      const res = await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
         method: 'DELETE'
       });
       const data = await res.json().catch(() => ({}));
@@ -1859,7 +1984,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         quickNotification('Delete Failed', data?.error || 'Could not remove GRN from PostgreSQL.', 'alert');
         return;
       }
-      quickNotification('Draft Discarded', 'GRN has been moved to Recycle Bin.', 'info');
+      await fetchRecycleBin();
+      quickNotification('GRN Moved to Recycle Bin', 'GRN has been moved to Recycle Bin. You can restore it anytime.', 'warning');
     } catch (e: any) {
       if (existingNote) setInwardNotes(prev => [existingNote, ...prev]);
       console.error('Could not delete inward note:', e);
@@ -1993,9 +2119,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = suppliers.find(s => s.id === id);
     if (!target) return;
     setSuppliers(prev => prev.filter(s => s.id !== id));
-    fetch(`/api/suppliers?id=${encodeURIComponent(id)}`, {
-      method: 'DELETE'
-    })
+    fetch(
+      `/api/suppliers?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
+      { method: 'DELETE' }
+    )
       .then(async r => {
         const data = await r.json().catch(() => ({}));
         if (!r.ok || !data?.success) {
@@ -2003,8 +2130,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           quickNotification('Supplier Delete Failed', data?.error || 'Could not delete supplier from PostgreSQL.', 'alert');
           return;
         }
-        logActivity('Deleted Supplier', 'suppliers', target.code, `Removed vendor "${target.name}".`);
-        quickNotification('Supplier Removed', `Vendor "${target.name}" removed from registry.`, 'info');
+        await fetchRecycleBin();
+        logActivity('Moved Supplier to Recycle Bin', 'suppliers', target.code, `Moved vendor "${target.name}" to Recycle Bin.`);
+        quickNotification('Supplier Moved to Recycle Bin', `Vendor "${target.name}" moved to Recycle Bin.`, 'warning');
       })
       .catch(e => {
         setSuppliers(prev => [target, ...prev]);
@@ -2032,7 +2160,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newOrder)
       });
       const resData = await res.json().catch(() => ({}));
@@ -2050,109 +2178,110 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // Deduct sold quantities directly from stall's allocation ledger upon bill completion
+    // POST /api/orders atomically updates EventAllocation.soldQty, SalesEvent.currentRevenue, and EventTransaction in PostgreSQL
     if (effectiveStallId) {
       for (const cartItem of newOrder.items) {
         const isBook = cartItem.product.category?.toLowerCase().includes('book') || cartItem.product.category?.toLowerCase().includes('scripture');
         const itemRev = (cartItem.sellingPrice ?? cartItem.product.price) * cartItem.quantity;
-        recordStallSale(effectiveStallId, cartItem.product.sku, cartItem.quantity, itemRev, isBook);
+        await recordStallSale(effectiveStallId, cartItem.product.sku, cartItem.quantity, itemRev, isBook);
       }
 
-      if (effectiveEventId) {
-        fetch('/api/events/transactions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            eventId: effectiveEventId,
-            orderNumber: newOrder.orderNumber,
-            items: newOrder.items.map(it => ({
-              sku: it.product.sku,
-              name: it.product.name,
-              quantity: it.quantity,
-              price: it.sellingPrice ?? it.product.price,
-              discountPercent: it.discountPercent || 0,
-              total: (it.sellingPrice ?? it.product.price) * it.quantity
-            })),
-            subtotal: newOrder.subtotal,
-            taxAmount: newOrder.taxAmount,
-            discountAmount: newOrder.discountAmount,
-            total: newOrder.total,
-            paymentMethod: newOrder.paymentMethod === 'card' ? 'cash' : newOrder.paymentMethod,
-            timestamp: new Date().toISOString(),
-            cashierName: user.name
+      // Refresh authoritative stall allocations and stall-scoped products from PostgreSQL without touching central warehouse stock
+      await fetchAllocations();
+      if (isEventStaff(user)) {
+        await refreshProducts();
+      } else {
+        setAllProducts(prev =>
+          prev.map(p => {
+            const orderedQty = newOrder.items
+              .filter(it => (it.product.sku || '').trim().toUpperCase() === (p.sku || '').trim().toUpperCase())
+              .reduce((sum, it) => sum + it.quantity, 0);
+            if (orderedQty > 0 && p.stallAllocation) {
+              const nextRem = Math.max(0, p.stock - orderedQty);
+              return {
+                ...p,
+                stock: nextRem,
+                stallAllocation: {
+                  ...p.stallAllocation,
+                  soldQty: (p.stallAllocation.soldQty || 0) + orderedQty,
+                  remainingQty: nextRem,
+                },
+              };
+            }
+            return p;
           })
-        }).catch(e => console.warn('Could not post event transaction:', e));
+        );
       }
-    }
+    } else {
+      // Standard central store order: deduct inventory batches in FIFO order & central product stock
+      setBatches(prevBatches => {
+        let updatedBatches = [...prevBatches];
 
-    // Deduct inventory batches in FIFO order
-    setBatches(prevBatches => {
-      let updatedBatches = [...prevBatches];
+        for (const cartItem of newOrder.items) {
+          let qtyToDeduct = cartItem.quantity;
 
-      for (const cartItem of newOrder.items) {
-        let qtyToDeduct = cartItem.quantity;
+          // 1. If batchId is specified on cartItem, deduct from that batch first
+          if (cartItem.batchId) {
+            const target = updatedBatches.find(b => b.id === cartItem.batchId);
+            if (target && target.remainingQuantity > 0) {
+              const take = Math.min(qtyToDeduct, target.remainingQuantity);
+              const rem = target.remainingQuantity - take;
+              updatedBatches = updatedBatches.map(b => b.id === target.id ? {
+                ...b,
+                remainingQuantity: rem,
+                status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
+              } : b);
+              qtyToDeduct -= take;
+            }
+          }
 
-        // 1. If batchId is specified on cartItem, deduct from that batch first
-        if (cartItem.batchId) {
-          const target = updatedBatches.find(b => b.id === cartItem.batchId);
-          if (target && target.remainingQuantity > 0) {
-            const take = Math.min(qtyToDeduct, target.remainingQuantity);
-            const rem = target.remainingQuantity - take;
-            updatedBatches = updatedBatches.map(b => b.id === target.id ? {
-              ...b,
-              remainingQuantity: rem,
-              status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
-            } : b);
-            qtyToDeduct -= take;
+          // 2. If remaining, deduct in strict FIFO order
+          if (qtyToDeduct > 0) {
+            const normSku = (cartItem.product.sku || '').trim().toUpperCase();
+            const activeSkuBatches = updatedBatches
+              .filter(b => (b.sku || '').trim().toUpperCase() === normSku && b.remainingQuantity > 0)
+              .sort((a, b) => {
+                const dComp = (a.receivedDate || '').localeCompare(b.receivedDate || '');
+                if (dComp !== 0) return dComp;
+                return (a.id || a.batchNo || '').localeCompare(b.id || b.batchNo || '');
+              });
+
+            for (const batch of activeSkuBatches) {
+              if (qtyToDeduct <= 0) break;
+              const take = Math.min(qtyToDeduct, batch.remainingQuantity);
+              const rem = batch.remainingQuantity - take;
+              updatedBatches = updatedBatches.map(b => b.id === batch.id ? {
+                ...b,
+                remainingQuantity: rem,
+                status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
+              } : b);
+              qtyToDeduct -= take;
+            }
           }
         }
 
-        // 2. If remaining, deduct in strict FIFO order
-        if (qtyToDeduct > 0) {
-          const normSku = (cartItem.product.sku || '').trim().toUpperCase();
-          const activeSkuBatches = updatedBatches
-            .filter(b => (b.sku || '').trim().toUpperCase() === normSku && b.remainingQuantity > 0)
-            .sort((a, b) => {
-              const dComp = (a.receivedDate || '').localeCompare(b.receivedDate || '');
-              if (dComp !== 0) return dComp;
-              return (a.id || a.batchNo || '').localeCompare(b.id || b.batchNo || '');
-            });
-
-          for (const batch of activeSkuBatches) {
-            if (qtyToDeduct <= 0) break;
-            const take = Math.min(qtyToDeduct, batch.remainingQuantity);
-            const rem = batch.remainingQuantity - take;
-            updatedBatches = updatedBatches.map(b => b.id === batch.id ? {
-              ...b,
-              remainingQuantity: rem,
-              status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
-            } : b);
-            qtyToDeduct -= take;
-          }
-        }
-      }
-
-      return updatedBatches;
-    });
-
-    // Deduct product stock
-    setProducts(prev => {
-      const stockDeductions: Record<string, number> = {};
-      for (const cartItem of newOrder.items) {
-        stockDeductions[cartItem.product.id] = (stockDeductions[cartItem.product.id] || 0) + cartItem.quantity;
-      }
-      return prev.map(p => {
-        if (p.id in stockDeductions) {
-          const newStock = Math.max(0, p.stock - stockDeductions[p.id]);
-          return {
-            ...p,
-            stock: newStock,
-            status: newStock === 0 ? 'out_of_stock' : newStock <= p.minStock ? 'low_stock' : 'in_stock'
-          };
-        }
-        return p;
+        return updatedBatches;
       });
-    });
+
+      // Deduct product stock
+      setProducts(prev => {
+        const stockDeductions: Record<string, number> = {};
+        for (const cartItem of newOrder.items) {
+          stockDeductions[cartItem.product.id] = (stockDeductions[cartItem.product.id] || 0) + cartItem.quantity;
+        }
+        return prev.map(p => {
+          if (p.id in stockDeductions) {
+            const newStock = Math.max(0, p.stock - stockDeductions[p.id]);
+            return {
+              ...p,
+              stock: newStock,
+              status: newStock === 0 ? 'out_of_stock' : newStock <= p.minStock ? 'low_stock' : 'in_stock'
+            };
+          }
+          return p;
+        });
+      });
+    }
 
     // Add movement
     newOrder.items.forEach(cartItem => {
@@ -2190,10 +2319,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     quickNotification('POS Order Completed', `Order ${newOrder.orderNumber} (₹${newOrder.total.toFixed(2)}) processed at ${newOrder.branchName}.`, 'success');
   };
 
-  const addEvent = async (eventData: Omit<SalesEvent, 'id' | 'currentRevenue' | 'booksSoldQty' | 'booksSoldRevenue' | 'giftsSoldQty' | 'giftsSoldRevenue'>) => {
+  const addEvent = async (eventData: Omit<SalesEvent, 'id' | 'currentRevenue' | 'booksSoldQty' | 'booksSoldRevenue' | 'giftsSoldQty' | 'giftsSoldRevenue'> & { id?: string }) => {
     const newEvent: SalesEvent = {
       ...eventData,
-      id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+      id: eventData.id || `evt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
       branchId: eventData.branchId || currentBranch?.id || '',
       branchName: eventData.branchName || currentBranch?.name || '',
       currentRevenue: 0,
@@ -2207,7 +2336,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/events', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newEvent)
       });
       const data = await res.json().catch(() => ({}));
@@ -2567,9 +2696,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const res = await fetch(`/api/sales-tags?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
+      const res = await fetch(
+        `/api/sales-tags?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
+        { method: 'DELETE' }
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
         quickNotification('Sales Tag Delete Failed', data?.error || 'Could not delete sales tag from PostgreSQL.', 'alert');
@@ -2577,9 +2707,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       setSalesTags(prev => prev.filter(t => t.id !== id));
+      await fetchRecycleBin();
       if (target) {
-        logActivity('Delete Sales Tag', 'POS / Pricing', id, `Deleted sales tag "${target.name}"`);
-        quickNotification('Sales Tag Removed', `Deleted tag "${target.name}" from PostgreSQL.`, 'warning');
+        logActivity('Moved Sales Tag to Recycle Bin', 'POS / Pricing', id, `Moved sales tag "${target.name}" to Recycle Bin`);
+        quickNotification('Sales Tag Moved to Recycle Bin', `Tag "${target.name}" moved to Recycle Bin.`, 'warning');
       }
       return true;
     } catch (e: any) {
@@ -2588,72 +2719,91 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const addZone = (newZone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => {
-    const zoneId = newZone.id || `zone-${Date.now().toString(36)}`;
-    const zoneToAdd: WarehouseZone = {
+  const fetchNextZoneCode = async (): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/zones?action=next-code', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success && data?.nextCode) {
+        return String(data.nextCode);
+      }
+      quickNotification('Zone Code Error', data?.error || 'Could not generate next sequential Zone Code from PostgreSQL.', 'alert');
+      return null;
+    } catch (e: any) {
+      quickNotification('Zone Code Error', e?.message || 'Unable to fetch next sequential Zone Code.', 'alert');
+      return null;
+    }
+  };
+
+  const addZone = async (
+    newZone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }
+  ): Promise<WarehouseZone | null> => {
+    const zonePayload = {
       ...newZone,
-      id: zoneId,
       branchId: newZone.branchId || currentBranch?.id || '',
       branchName: newZone.branchName || currentBranch?.name || '',
-      currentOccupancy: 0,
-      activeSKUs: 0,
       warehouseName: newZone.warehouseName || `${currentBranch?.name || 'Central'} Storage`,
       tempType: newZone.tempType || 'ambient',
       description: newZone.description || '',
       capacity: Number(newZone.capacity) || 1000,
-      manager: newZone.manager || user?.name || 'Store Manager'
+      manager: newZone.manager || user?.name || 'Store Manager',
     };
-    setZones(prev => [...prev, zoneToAdd]);
 
-    fetch('/api/zones', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(zoneToAdd)
-    })
-      .then(async res => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          setZones(prev => prev.filter(z => z.id !== zoneToAdd.id));
-          quickNotification('Zone Save Failed', data?.error || 'Could not create warehouse zone in PostgreSQL.', 'alert');
-          return;
-        }
-        if (data.zone) {
-          setZones(prev => prev.map(z => (z.id === zoneToAdd.id ? data.zone : z)));
-        }
-        logActivity('Create Zone', 'Warehouse / Zones', zoneToAdd.id, `Created warehouse storage zone "${zoneToAdd.name}" (${zoneToAdd.code})`);
-        quickNotification('Zone Created', `Added warehouse storage zone "${zoneToAdd.name}".`, 'success');
-      })
-      .catch(e => {
-        setZones(prev => prev.filter(z => z.id !== zoneToAdd.id));
-        quickNotification('Zone Save Failed', e?.message || 'Database error while creating zone.', 'alert');
+    try {
+      const res = await fetch('/api/zones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(zonePayload),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.zone) {
+        quickNotification('Zone Save Failed', data?.error || 'Could not create warehouse zone in PostgreSQL.', 'alert');
+        return null;
+      }
+
+      const savedZone: WarehouseZone = data.zone;
+      setZones(prev => [...prev.filter(z => z.id !== savedZone.id), savedZone]);
+      logActivity('Create Zone', 'Warehouse / Zones', savedZone.code, `Created warehouse storage zone "${savedZone.name}" (${savedZone.code})`);
+      quickNotification('Zone Created', `Added warehouse storage zone "${savedZone.name}" (${savedZone.code}).`, 'success');
+      return savedZone;
+    } catch (e: any) {
+      quickNotification('Zone Save Failed', e?.message || 'Database error while creating zone.', 'alert');
+      return null;
+    }
   };
 
-  const updateZone = (id: string, updates: Partial<WarehouseZone>) => {
-    setZones(prev => prev.map(z => z.id === id ? { ...z, ...updates } : z));
+  const updateZone = async (id: string, updates: Partial<WarehouseZone>): Promise<WarehouseZone | null> => {
+    const previous = zones.find(z => z.id === id);
+    // Preserve immutable Zone Code on edits
+    const { code: _omitCode, ...safeUpdates } = updates;
 
-    fetch('/api/zones', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, updates })
-    })
-      .then(async res => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          quickNotification('Zone Update Failed', data?.error || 'Could not update zone in PostgreSQL.', 'alert');
-          return;
-        }
-        logActivity('Update Zone', 'Warehouse / Zones', id, `Updated warehouse storage zone configuration for "${updates.name || id}"`);
-        quickNotification('Zone Updated', `Updated storage zone "${updates.name || id}".`, 'success');
-      })
-      .catch(e => quickNotification('Zone Update Failed', e?.message || 'Database error while updating zone.', 'alert'));
+    try {
+      const res = await fetch('/api/zones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, updates: safeUpdates }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.zone) {
+        if (previous) setZones(prev => prev.map(z => (z.id === id ? previous : z)));
+        quickNotification('Zone Update Failed', data?.error || 'Could not update zone in PostgreSQL.', 'alert');
+        return null;
+      }
+
+      const savedZone: WarehouseZone = data.zone;
+      setZones(prev => prev.map(z => (z.id === id ? savedZone : z)));
+      logActivity('Update Zone', 'Warehouse / Zones', savedZone.code, `Updated warehouse storage zone configuration for "${savedZone.name}"`);
+      quickNotification('Zone Updated', `Updated storage zone "${savedZone.name}".`, 'success');
+      return savedZone;
+    } catch (e: any) {
+      quickNotification('Zone Update Failed', e?.message || 'Database error while updating zone.', 'alert');
+      return null;
+    }
   };
 
-  const deleteZone = (id: string) => {
+  const deleteZone = async (id: string): Promise<boolean> => {
     const target = zones.find(z => z.id === id);
-    if (!target) return;
-    
-    // Check if products are currently mapped to this zone
+    if (!target) return false;
+
     const productsInZone = products.filter(p => isProductInZone(p, target, zones));
     if (productsInZone.length > 0) {
       quickNotification(
@@ -2661,26 +2811,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `There are ${productsInZone.length} active products stored in "${target.name}". Reassign products before deleting.`,
         'alert'
       );
-      return;
+      return false;
     }
 
     setZones(prev => prev.filter(z => z.id !== id));
 
-    fetch(`/api/zones?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-      .then(async res => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          setZones(prev => [...prev, target]);
-          quickNotification('Zone Delete Failed', data?.error || 'Could not delete zone from PostgreSQL.', 'alert');
-          return;
-        }
-        logActivity('Delete Zone', 'Warehouse / Zones', id, `Deleted warehouse storage zone "${target.name}" (${target.code})`);
-        quickNotification('Zone Removed', `Deleted storage zone "${target.name}".`, 'warning');
-      })
-      .catch(e => {
+    try {
+      const res = await fetch(
+        `/api/zones?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
         setZones(prev => [...prev, target]);
-        quickNotification('Zone Delete Failed', e?.message || 'Database error while deleting zone.', 'alert');
-      });
+        quickNotification('Zone Delete Failed', data?.error || 'Could not delete zone from PostgreSQL.', 'alert');
+        return false;
+      }
+      await fetchRecycleBin();
+      logActivity('Moved Zone to Recycle Bin', 'Warehouse / Zones', target.code, `Moved warehouse storage zone "${target.name}" (${target.code}) to Recycle Bin`);
+      quickNotification('Zone Moved to Recycle Bin', `Storage zone "${target.name}" (${target.code}) moved to Recycle Bin.`, 'warning');
+      return true;
+    } catch (e: any) {
+      setZones(prev => [...prev, target]);
+      quickNotification('Zone Delete Failed', e?.message || 'Database error while deleting zone.', 'alert');
+      return false;
+    }
   };
 
   const markNotificationRead = (id: string) => {
@@ -2827,26 +2982,53 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const restoreItem = async (type: RecycleItemType, id: string): Promise<boolean> => {
     try {
-      const res = await fetch('/api/recycle-bin', {
+      const response = await fetch('/api/recycle-bin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'restore', type, id }),
-      }).then(r => r.json());
+      });
+      const res = await response.json().catch(() => ({}));
 
-      if (res.success) {
-        // Re-fetch affected active collections and recycle bin
-        const [prodRes, usrRes, inwRes, evtRes] = await Promise.all([
-          fetch('/api/products').then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/users').then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/inward').then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/events').then(r => r.json()).catch(() => ({ success: false })),
+      if (response.ok && res.success) {
+        const bId = currentBranch?.id;
+        const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
+        const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
+
+        const [
+          prodRes,
+          usrRes,
+          inwRes,
+          evtRes,
+          zoneRes,
+          supRes,
+          branchRes,
+          catRes,
+          tagRes,
+          ordRes,
+        ] = await Promise.all([
+          fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/users', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/branches', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/categories', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/sales-tags', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetchRecycleBin(),
         ]);
 
-        if (prodRes.success && Array.isArray(prodRes.products)) setProducts(prodRes.products);
-        if (usrRes.success && Array.isArray(usrRes.users)) setUsers(usrRes.users);
-        if (inwRes.success && Array.isArray(inwRes.inwardNotes)) setInwardNotes(inwRes.inwardNotes);
-        if (evtRes.success && Array.isArray(evtRes.events)) setEvents(evtRes.events);
+        if (prodRes.success && Array.isArray(prodRes.products)) setAllProducts(prodRes.products);
+        if (usrRes.success && Array.isArray(usrRes.users)) setUsers(usrRes.users.map(sanitizeUserForClient));
+        if (inwRes.success && Array.isArray(inwRes.inwardNotes)) setAllInwardNotes(inwRes.inwardNotes);
+        if (evtRes.success && Array.isArray(evtRes.events)) setAllEvents(evtRes.events);
+        if (zoneRes.success && Array.isArray(zoneRes.zones)) setAllZones(zoneRes.zones);
+        if (supRes.success && Array.isArray(supRes.suppliers)) setSuppliers(supRes.suppliers);
+        if (branchRes.success && Array.isArray(branchRes.branches)) setBranches(branchRes.branches);
+        if (catRes.success && Array.isArray(catRes.categories)) setCategories(catRes.categories);
+        if (tagRes.success && Array.isArray(tagRes.salesTags)) setSalesTags(tagRes.salesTags);
+        if (ordRes.success && Array.isArray(ordRes.orders)) setAllOrders(ordRes.orders);
 
         logActivity(
           'Restored Record from Recycle Bin',
@@ -2854,23 +3036,27 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id,
           `Restored ${type} record (ID: ${id}) back into active system.`
         );
-        quickNotification('Record Restored', `Successfully restored ${type} back to active catalog.`, 'success');
+        quickNotification('Record Restored', `Successfully restored ${type} back to active module.`, 'success');
         return true;
       }
-    } catch (error) {
+
+      quickNotification('Restore Failed', res?.error || 'Could not restore record. Please try again.', 'alert');
+      return false;
+    } catch (error: any) {
       console.error('Failed to restore item:', error);
+      quickNotification('Restore Failed', error?.message || 'Could not restore record. Please try again.', 'alert');
+      return false;
     }
-    quickNotification('Restore Failed', 'Could not restore record. Please try again.', 'alert');
-    return false;
   };
 
   const permanentDeleteItem = async (type: RecycleItemType, id: string): Promise<boolean> => {
     try {
-      const res = await fetch(`/api/recycle-bin?type=${type}&id=${id}`, {
+      const response = await fetch(`/api/recycle-bin?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-      }).then(r => r.json());
+      });
+      const res = await response.json().catch(() => ({}));
 
-      if (res.success) {
+      if (response.ok && res.success) {
         setRecycleBinItems(prev => prev.filter(i => !(i.type === type && i.id === id)));
         logActivity(
           'Permanently Deleted Record',
@@ -2878,25 +3064,29 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id,
           `Permanently purged ${type} record (ID: ${id}) from the database.`
         );
-        quickNotification('Permanently Deleted', `The record was permanently deleted forever.`, 'info');
+        quickNotification('Permanently Deleted', `The record was permanently deleted from PostgreSQL.`, 'info');
         return true;
       }
-    } catch (error) {
+
+      quickNotification('Action Failed', res?.error || 'Could not permanently delete record.', 'alert');
+      return false;
+    } catch (error: any) {
       console.error('Failed to permanently delete item:', error);
+      quickNotification('Action Failed', error?.message || 'Could not permanently delete record.', 'alert');
+      return false;
     }
-    quickNotification('Action Failed', 'Could not permanently delete record.', 'alert');
-    return false;
   };
 
   const emptyRecycleBin = async (type?: RecycleItemType): Promise<boolean> => {
     try {
-      const res = await fetch('/api/recycle-bin', {
+      const response = await fetch('/api/recycle-bin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'empty', type }),
-      }).then(r => r.json());
+      });
+      const res = await response.json().catch(() => ({}));
 
-      if (res.success) {
+      if (response.ok && res.success) {
         if (type) {
           setRecycleBinItems(prev => prev.filter(i => i.type !== type));
         } else {
@@ -2906,24 +3096,27 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Emptied Recycle Bin',
           'recycle_bin',
           type || 'ALL',
-          `Purged all deleted records from the Recycle Bin (${res.deletedCount || 0} records).`
+          `Purged deleted records from the Recycle Bin (${res.deletedCount || 0} records).`
         );
         quickNotification('Recycle Bin Cleared', `Successfully purged ${res.deletedCount || 0} records.`, 'success');
         return true;
       }
-    } catch (error) {
+
+      quickNotification('Action Failed', res?.error || 'Could not empty the recycle bin.', 'alert');
+      return false;
+    } catch (error: any) {
       console.error('Failed to empty recycle bin:', error);
+      quickNotification('Action Failed', error?.message || 'Could not empty the recycle bin.', 'alert');
+      return false;
     }
-    quickNotification('Action Failed', 'Could not empty the recycle bin.', 'alert');
-    return false;
   };
 
   const transferStock = (sku: string, fromZone: string, toZone: string, qty: number, batchNo: string, refNo: string) => {
     const prod = products.find(p => p.sku === sku);
     if (!prod) return;
 
-    // Update product's warehouse zone (since simple product model has a single warehouseZone)
-    setProducts(prev => prev.map(p => p.sku === sku ? { ...p, warehouseZone: toZone } : p));
+    // Update product's warehouse zone in React state and persist to PostgreSQL
+    updateProduct(prod.id, { warehouseZone: toZone });
 
     // Create detailed real-time chronological audit trail record
     const mov: StockMovement = {
@@ -2931,7 +3124,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       type: 'zone_transfer',
       sku,
       productName: prod.name,
-      qtyDelta: qty, // or 0 since it is a zone transfer, let's represent the qty moved
+      qtyDelta: qty,
       fromZone,
       toZone,
       timestamp: new Date().toISOString(),
@@ -2944,7 +3137,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // POST Stock movement to server
     fetch('/api/audit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ ...mov, isMovement: true, movementType: mov.type, qtyDelta: Number(qty) })
     }).catch(e => console.warn('Could not post stock movement:', e));
 
@@ -2962,18 +3155,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const prod = products.find(p => p.sku === sku);
     if (!prod) return;
 
-    // Update product overall stock
-    setProducts(prev => prev.map(p => {
-      if (p.sku === sku) {
-        const newStock = Math.max(0, p.stock + qtyDelta);
-        return {
-          ...p,
-          stock: newStock,
-          status: newStock === 0 ? 'out_of_stock' : newStock <= p.minStock ? 'low_stock' : 'in_stock'
-        };
-      }
-      return p;
-    }));
+    const newStock = Math.max(0, prod.stock + qtyDelta);
+    const nextStatus = newStock === 0 ? 'out_of_stock' : newStock <= prod.minStock ? 'low_stock' : 'in_stock';
+    updateProduct(prod.id, { stock: newStock, status: nextStatus });
 
     // Update specific batch remaining quantity
     setBatches(prev => prev.map(b => {
@@ -3062,6 +3246,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!res.ok || !data?.success || !data?.user) {
           quickNotification('Authentication Failed', data?.error || 'Invalid email or passcode.', 'alert');
           return false;
+        }
+        if (typeof data.token === 'string' && data.token) {
+          sessionTokenRef.current = data.token;
         }
         foundUser = data.user;
       } catch (e: any) {
@@ -3224,6 +3411,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
 
+    sessionTokenRef.current = null;
     setIsAuthenticated(false);
     setUser(EMPTY_USER);
     if (typeof window !== 'undefined') {
@@ -3265,6 +3453,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBatches,
         refreshBatches,
         zones,
+        fetchNextZoneCode,
         addZone,
         updateZone,
         deleteZone,
@@ -3331,7 +3520,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         emptyRecycleBin,
         isInitialLoading,
         categories,
-        addCategory
+        addCategory,
+        deleteCategory
       }}
     >
       {children}

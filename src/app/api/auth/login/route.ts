@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
       }
     );
 
-    attachSessionCookie(response, token);
+    attachSessionCookie(response, token, req);
     return response;
   } catch (error) {
     const formatted = formatApiError(error, 'Authentication failed.');

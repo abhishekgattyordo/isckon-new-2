@@ -225,6 +225,7 @@ export const POSTerminal: React.FC = () => {
           id: a.stallId,
           eventId: a.eventId,
           stallName: a.stallName || 'Assigned Stall',
+          managerId: a.managerId,
           managerName: a.managerEmail || 'Stall Manager',
           managerContact: '',
           managerEmail: a.managerEmail || '',
@@ -238,51 +239,89 @@ export const POSTerminal: React.FC = () => {
   // Target allocations for the current active stall
   const stallAllocations = React.useMemo(() => {
     if (!activeStall) return [];
+    const uid = (user?.id || '').trim();
     const emailNorm = (activeStall.managerEmail || user?.email || '').toLowerCase().trim();
     return allocations.filter(a =>
       a.stallId === activeStall.id ||
-      (a.managerEmail && a.managerEmail.toLowerCase().trim() === emailNorm)
+      (uid && a.managerId && a.managerId.trim() === uid) ||
+      (!a.stallId && emailNorm && a.managerEmail && a.managerEmail.toLowerCase().trim() === emailNorm)
     );
-  }, [activeStall, allocations, user?.email]);
+  }, [activeStall, allocations, user?.id, user?.email]);
 
-  // 2. Restricted POS Catalog: Filter items present in the stall manifest (or full store catalog if full mode)
+  // 2. Restricted POS Catalog: Build from stallAllocations (merging central product specs or synthesizing cross-branch items)
   const effectiveCatalog = React.useMemo(() => {
     if (!activeStall || activeScopeMode === 'full') {
       return products;
     }
 
-    const allocSkuMap = new Map<string, typeof stallAllocations[0]>();
-    for (const a of stallAllocations) {
-      const normSku = (a.sku || '').trim().toUpperCase();
-      allocSkuMap.set(normSku, a);
+    const prodBySku = new Map<string, Product>();
+    for (const p of products) {
+      if (p.sku) prodBySku.set(p.sku.trim().toUpperCase(), p);
     }
 
-    return products
-      .filter(p => {
-        const normSku = (p.sku || '').trim().toUpperCase();
-        const alloc = allocSkuMap.get(normSku);
-        if (!alloc) return false;
-        const rem = Math.max(0, Number(alloc.allocatedQty) - Number(alloc.soldQty || 0) - Number(alloc.damagedQty || 0));
-        return rem > 0;
-      })
-      .map(p => {
-        const normSku = (p.sku || '').trim().toUpperCase();
-        const alloc = allocSkuMap.get(normSku)!;
-        const rem = Math.max(0, Number(alloc.allocatedQty) - Number(alloc.soldQty || 0) - Number(alloc.damagedQty || 0));
-        return {
-          ...p,
+    const catalog: Product[] = [];
+    const seenSkus = new Set<string>();
+
+    for (const alloc of stallAllocations) {
+      const normSku = (alloc.sku || '').trim().toUpperCase();
+      if (!normSku || seenSkus.has(normSku)) continue;
+      seenSkus.add(normSku);
+
+      const rem = Math.max(
+        0,
+        Number(alloc.allocatedQty) -
+          Number(alloc.soldQty || 0) -
+          Number(alloc.damagedQty || 0) -
+          Number(alloc.returnedQty || 0)
+      );
+      if (rem <= 0) continue;
+
+      const base = prodBySku.get(normSku);
+      if (base) {
+        catalog.push({
+          ...base,
           stock: rem,
-          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : p.warehouseZone,
-          price: alloc.price && Number(alloc.price) > 0 ? Number(alloc.price) : p.price,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : base.warehouseZone,
+          price: alloc.price && Number(alloc.price) > 0 ? Number(alloc.price) : base.price,
           stallAllocation: {
             stallId: alloc.stallId,
             stallName: alloc.stallName,
             allocatedQty: Number(alloc.allocatedQty),
             soldQty: Number(alloc.soldQty || 0),
-            remainingQty: rem
-          }
-        };
-      });
+            remainingQty: rem,
+          },
+        });
+      } else {
+        catalog.push({
+          id: `alloc-prod-${alloc.id}`,
+          sku: alloc.sku,
+          name: alloc.productName,
+          category: alloc.category || 'Books',
+          price: Number(alloc.price || 0),
+          cost: 0,
+          taxRate: alloc.taxRate,
+          stock: rem,
+          minStock: 0,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : 'Event Stall',
+          batchNo: '',
+          barcode: alloc.productBarcode || '',
+          imageUrl: alloc.productImageUrl || '',
+          status: rem > 0 ? 'in_stock' : 'out_of_stock',
+          lastUpdated: new Date().toISOString(),
+          supplier: '',
+          rating: 5,
+          stallAllocation: {
+            stallId: alloc.stallId,
+            stallName: alloc.stallName,
+            allocatedQty: Number(alloc.allocatedQty),
+            soldQty: Number(alloc.soldQty || 0),
+            remainingQty: rem,
+          },
+        });
+      }
+    }
+
+    return catalog;
   }, [products, activeStall, stallAllocations, activeScopeMode]);
 
   const categories = ['All', ...Array.from(new Set(effectiveCatalog.map(p => p.category)))];
@@ -390,7 +429,9 @@ export const POSTerminal: React.FC = () => {
     let foundProduct: Product | undefined;
 
     if (matchedBarcodeRecord) {
-      foundProduct = products.find(p => p.sku.toLowerCase() === matchedBarcodeRecord.sku.toLowerCase());
+      foundProduct =
+        effectiveCatalog.find(p => p.sku.toLowerCase() === matchedBarcodeRecord.sku.toLowerCase()) ||
+        products.find(p => p.sku.toLowerCase() === matchedBarcodeRecord.sku.toLowerCase());
       if (matchedBarcodeRecord.batchId) {
         targetBatch = batches.find(b => b.id === matchedBarcodeRecord.batchId);
       } else if (matchedBarcodeRecord.batchNo) {
@@ -399,10 +440,15 @@ export const POSTerminal: React.FC = () => {
     }
 
     if (!foundProduct) {
-      foundProduct = products.find(p => 
-        p.barcode === cleanInput || 
-        p.sku.toLowerCase() === cleanInput.toLowerCase()
-      );
+      foundProduct =
+        effectiveCatalog.find(p =>
+          p.barcode === cleanInput ||
+          p.sku.toLowerCase() === cleanInput.toLowerCase()
+        ) ||
+        products.find(p =>
+          p.barcode === cleanInput ||
+          p.sku.toLowerCase() === cleanInput.toLowerCase()
+        );
     }
 
     if (foundProduct) {
@@ -1269,7 +1315,7 @@ export const POSTerminal: React.FC = () => {
                   Clear Stall Lock
                 </button>
               </div>
-            ) : availableStalls.filter(s => s.managerEmail?.toLowerCase() === user?.email?.toLowerCase()).length > 1 ? (
+            ) : availableStalls.filter(s => (user?.id && s.managerId === user.id) || (s.managerEmail?.toLowerCase() === user?.email?.toLowerCase())).length > 1 ? (
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Switch Stall:</span>
                 <select
@@ -1280,7 +1326,7 @@ export const POSTerminal: React.FC = () => {
                   }}
                   className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white"
                 >
-                  {availableStalls.filter(s => s.managerEmail?.toLowerCase() === user?.email?.toLowerCase()).map(s => (
+                  {availableStalls.filter(s => (user?.id && s.managerId === user.id) || (s.managerEmail?.toLowerCase() === user?.email?.toLowerCase())).map(s => (
                     <option key={s.id} value={s.id}>
                       {s.stallName}
                     </option>

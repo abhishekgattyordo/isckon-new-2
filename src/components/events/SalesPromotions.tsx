@@ -45,7 +45,7 @@ import {
   LayoutGrid,
   Table
 } from 'lucide-react';
-import { isSuperAdmin, isEventStaff } from '../../lib/authUtils';
+import { isSuperAdmin, isBranchAdmin, isEventStaff } from '../../lib/authUtils';
 import {
   exportEventToExcel,
   exportEventToPdf,
@@ -101,19 +101,28 @@ export const SalesPromotions: React.FC = () => {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const path = window.location.pathname;
-      const match = path.match(/\/sales-events\/report\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1]) {
-        setReportEventId(match[1]);
+      const reportMatch = path.match(/\/sales-events\/report\/([a-zA-Z0-9_-]+)/);
+      if (reportMatch && reportMatch[1]) {
+        setReportEventId(reportMatch[1]);
         setActiveTab('report');
+        return;
+      }
+      const workspaceMatch = path.match(/\/sales-events\/workspace\/([a-zA-Z0-9_-]+)/);
+      if (workspaceMatch && workspaceMatch[1]) {
+        setSelectedEventId(workspaceMatch[1]);
+        setActiveTab('workspace');
       }
     }
   }, []);
   const [selectedEventId, setSelectedEventId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      const workspaceMatch = path.match(/\/sales-events\/workspace\/([a-zA-Z0-9_-]+)/);
+      if (workspaceMatch && workspaceMatch[1]) return workspaceMatch[1];
       const stored = localStorage.getItem('iskcon_erp_selected_event_id');
       if (stored) return stored;
     }
-    return 'evt-2026-01';
+    return '';
   });
   const [workspaceSubTab, setWorkspaceSubTab] = useState<'dashboard' | 'inventory' | 'pos' | 'reports' | 'discount_ledger'>('dashboard');
 
@@ -168,15 +177,26 @@ export const SalesPromotions: React.FC = () => {
 
   // Session Stall Mapping & Security Access Control
   const userRole = user?.role || 'Store Executive';
+  const userId = (user?.id || '').trim();
   const userEmail = (user?.email || '').trim().toLowerCase();
   const isSuper = isSuperAdmin(user);
+  const isBranchAdminUser = isBranchAdmin(user);
+  const isStaffOnly = user?.role === 'Event Staff / Stall Manager' || isEventStaff(user);
   const isEventOwner = Boolean(
+    !isStaffOnly &&
     selectedEvent && (
       (selectedEvent.managerName && user?.name && selectedEvent.managerName.toLowerCase().includes(user.name.toLowerCase())) ||
-      (selectedEvent.description && selectedEvent.description.toLowerCase().includes(userEmail))
+      (selectedEvent.description && userEmail && selectedEvent.description.toLowerCase().includes(userEmail))
     )
   );
-  const canAdminOverride = isSuper || isEventOwner;
+  const canAdminOverride = isSuper || isBranchAdminUser || isEventOwner;
+
+  const isStallAssignedToUser = useCallback((stall: { managerId?: string | null; managerEmail?: string | null }) => {
+    if (!stall) return false;
+    if (userId && stall.managerId && stall.managerId.trim() === userId) return true;
+    if (userEmail && stall.managerEmail && stall.managerEmail.trim().toLowerCase() === userEmail) return true;
+    return false;
+  }, [userId, userEmail]);
 
   // Stalls configured under the active event
   const stallsInEvent = useMemo(() => {
@@ -185,15 +205,11 @@ export const SalesPromotions: React.FC = () => {
       : [];
   }, [selectedEvent?.stalls]);
 
-  // Stalls assigned to the logged-in user's email
+  // Stalls assigned to the logged-in user (by managerId or case-insensitive managerEmail)
   const userAssignedStalls = useMemo(() => {
-    if (!userEmail) return [];
-    return stallsInEvent.filter(
-      s => s.managerEmail && s.managerEmail.trim().toLowerCase() === userEmail
-    );
-  }, [stallsInEvent, userEmail]);
-
-  const isStaffOnly = user?.role === 'Event Staff / Stall Manager' || isEventStaff(user);
+    if (!userId && !userEmail) return [];
+    return stallsInEvent.filter(s => isStallAssignedToUser(s));
+  }, [stallsInEvent, isStallAssignedToUser, userId, userEmail]);
 
   useEffect(() => {
     if (isStaffOnly && workspaceSubTab === 'inventory') {
@@ -201,22 +217,18 @@ export const SalesPromotions: React.FC = () => {
     }
   }, [isStaffOnly, workspaceSubTab]);
 
-
-
   // Filtered Events Directory for non-admin event staff / stall managers
   const directoryEvents = useMemo(() => {
     if (!events) return [];
-    if (!isStaffOnly || isSuper) {
+    if (!isStaffOnly || isSuper || isBranchAdminUser) {
       return events;
     }
     return events.filter(event => {
       if (!event) return false;
       const stalls = event.stalls || [];
-      const hasStallEmail = stalls.some(s => s.managerEmail && s.managerEmail.trim().toLowerCase() === userEmail);
-      const hasManagerName = event.managerName && user?.name && event.managerName.toLowerCase().includes(user.name.toLowerCase());
-      return hasStallEmail || hasManagerName;
+      return stalls.some(s => isStallAssignedToUser(s));
     });
-  }, [events, isStaffOnly, isSuper, user, userEmail]);
+  }, [events, isStaffOnly, isSuper, isBranchAdminUser, isStallAssignedToUser]);
 
   // Events Directory Tabs, Search, Filters & Pagination States
   const [directoryTab, setDirectoryTab] = useState<'present' | 'past'>('present');
@@ -319,10 +331,13 @@ export const SalesPromotions: React.FC = () => {
   // Robust stall-to-allocation matching helper
   const isAllocForStall = useCallback((
     alloc: EventAllocation,
-    stall: { id?: string; stallName?: string; managerEmail?: string }
+    stall: { id?: string; stallName?: string; managerId?: string; managerEmail?: string }
   ): boolean => {
     if (!stall) return false;
     if (alloc.stallId && stall.id && alloc.stallId === stall.id) return true;
+    if (alloc.managerId && stall.managerId && alloc.managerId.trim() === stall.managerId.trim()) {
+      return true;
+    }
     if (
       alloc.managerEmail &&
       stall.managerEmail &&
@@ -331,6 +346,7 @@ export const SalesPromotions: React.FC = () => {
       return true;
     }
     if (
+      !alloc.stallId &&
       alloc.stallName &&
       stall.stallName &&
       alloc.stallName.trim().toLowerCase() === stall.stallName.trim().toLowerCase()
@@ -529,29 +545,75 @@ export const SalesPromotions: React.FC = () => {
     isAllocForStall
   ]);
 
+  // Build POS catalog products from active stall allocations, merging central product metadata or synthesizing cross-branch items
+  const posCatalogProducts = useMemo(() => {
+    const prodBySku = new Map<string, Product>();
+    for (const p of products) {
+      if (p.sku) prodBySku.set(p.sku.trim().toUpperCase(), p);
+    }
+
+    const catalog: Product[] = [];
+    const seen = new Set<string>();
+    for (const alloc of posAllocations) {
+      const normSku = (alloc.sku || '').trim().toUpperCase();
+      if (!normSku || seen.has(normSku)) continue;
+      seen.add(normSku);
+
+      const remaining = Math.max(
+        0,
+        Number(alloc.allocatedQty) -
+          Number(alloc.soldQty || 0) -
+          Number(alloc.damagedQty || 0) -
+          Number(alloc.returnedQty || 0)
+      );
+      const base = prodBySku.get(normSku);
+      if (base) {
+        catalog.push({
+          ...base,
+          stock: remaining,
+          price: alloc.price && Number(alloc.price) > 0 ? Number(alloc.price) : base.price,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : base.warehouseZone,
+        });
+      } else {
+        catalog.push({
+          id: `alloc-prod-${alloc.id}`,
+          sku: alloc.sku,
+          name: alloc.productName,
+          category: alloc.category || 'Books',
+          price: Number(alloc.price || 0),
+          cost: 0,
+          taxRate: alloc.taxRate,
+          stock: remaining,
+          minStock: 0,
+          warehouseZone: alloc.stallName ? `Stall: ${alloc.stallName}` : 'Event Stall',
+          batchNo: '',
+          barcode: alloc.productBarcode || '',
+          imageUrl: alloc.productImageUrl || '',
+          status: remaining > 0 ? 'in_stock' : 'out_of_stock',
+          lastUpdated: new Date().toISOString(),
+          supplier: '',
+          rating: 5,
+        });
+      }
+    }
+    return catalog;
+  }, [posAllocations, products]);
+
   // Fetch live allocations and transactions for the active event from PostgreSQL
   const fetchLiveEventData = useCallback(async (eventId: string) => {
     if (!eventId) return;
     try {
       setIsLoadingEventData(true);
-      const q = new URLSearchParams({
-        eventId,
-        userEmail: user?.email || '',
-        userRole: user?.role || ''
-      });
+      const q = new URLSearchParams({ eventId });
       const [allocRes, txRes] = await Promise.all([
-        fetch(`/api/events/allocations?${q.toString()}`).then(r => r.json()).catch(() => ({ success: false })),
-        fetch(`/api/events/transactions?eventId=${encodeURIComponent(eventId)}`).then(r => r.json()).catch(() => ({ success: false }))
+        fetch(`/api/events/allocations?${q.toString()}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+        fetch(`/api/events/transactions?eventId=${encodeURIComponent(eventId)}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
       ]);
 
       if (allocRes.success && Array.isArray(allocRes.allocations)) {
         setAllocations(prev => {
           const otherEventsAllocs = prev.filter(a => a.eventId !== eventId);
-          const updated = [...otherEventsAllocs, ...allocRes.allocations];
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('iskcon_erp_allocations', JSON.stringify(updated));
-          }
-          return updated;
+          return [...otherEventsAllocs, ...allocRes.allocations];
         });
       }
       if (txRes.success && Array.isArray(txRes.transactions)) {
@@ -562,7 +624,7 @@ export const SalesPromotions: React.FC = () => {
     } finally {
       setIsLoadingEventData(false);
     }
-  }, [user?.email, user?.role, setAllocations]);
+  }, [setAllocations]);
 
   useEffect(() => {
     const targetId = selectedEvent?.id || selectedEventId;
@@ -647,10 +709,14 @@ export const SalesPromotions: React.FC = () => {
           locationSpot: 'Main'
         }];
 
+    const matchedMgr = users.find(
+      u => u.email && newStallForm.managerEmail && u.email.toLowerCase() === newStallForm.managerEmail.toLowerCase()
+    );
     const newStallObj = {
       id: `stall-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       eventId: selectedEvent.id,
       stallName: newStallForm.stallName,
+      managerId: matchedMgr?.id,
       managerName: newStallForm.managerName,
       managerContact: newStallForm.managerContact,
       managerEmail: newStallForm.managerEmail,
@@ -951,14 +1017,15 @@ export const SalesPromotions: React.FC = () => {
   // POS: Add item to event cart
   const handlePOSAddToCart = (product: Product) => {
     // Verify product exists in the isolated active stall allocations
-    const alloc = posAllocations.find(a => a.sku === product.sku);
+    const normSku = (product.sku || '').trim().toUpperCase();
+    const alloc = posAllocations.find(a => (a.sku || '').trim().toUpperCase() === normSku);
     if (!alloc) {
       quickNotification('Not Allocated', 'This product is not allocated to your active stall inventory.', 'warning');
       return;
     }
 
-    const available = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty);
-    const existing = posCart.find(item => item.product.id === product.id);
+    const available = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty - (alloc.returnedQty || 0));
+    const existing = posCart.find(item => item.product.id === product.id || (item.product.sku || '').trim().toUpperCase() === normSku);
     const currentQty = existing ? existing.quantity : 0;
 
     if (currentQty + 1 > available) {
@@ -969,7 +1036,7 @@ export const SalesPromotions: React.FC = () => {
     if (existing) {
       setPosCart(prev =>
         prev.map(item =>
-          item.product.id === product.id
+          (item.product.id === product.id || (item.product.sku || '').trim().toUpperCase() === normSku)
             ? { ...item, quantity: item.quantity + 1 }
             : item
         )
@@ -981,13 +1048,15 @@ export const SalesPromotions: React.FC = () => {
 
   // POS: Update quantity
   const handlePOSUpdateQty = (productId: string, qty: number) => {
-    const product = products.find(p => p.id === productId);
+    const cartEntry = posCart.find(item => item.product.id === productId);
+    const product = cartEntry?.product || posCatalogProducts.find(p => p.id === productId);
     if (!product) return;
 
-    const alloc = posAllocations.find(a => a.sku === product.sku);
+    const normSku = (product.sku || '').trim().toUpperCase();
+    const alloc = posAllocations.find(a => (a.sku || '').trim().toUpperCase() === normSku);
     if (!alloc) return;
 
-    const available = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty);
+    const available = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty - (alloc.returnedQty || 0));
     if (qty > available) {
       quickNotification('Stock Limit', `Only ${available} units available in active stall stock.`, 'alert');
       return;
@@ -1013,7 +1082,6 @@ export const SalesPromotions: React.FC = () => {
       return;
     }
 
-    // Calculation
     let subtotal = 0;
     let discountAmount = 0;
     let taxAmount = 0;
@@ -1025,8 +1093,9 @@ export const SalesPromotions: React.FC = () => {
       subtotal += lineSubtotal;
       discountAmount += lineDiscount;
 
-      // GST Rates: Books 5%, others 12%
-      const gstRate = item.product.category === 'Books' ? 5 : 12;
+      const gstRate = typeof item.product.taxRate === 'number'
+        ? item.product.taxRate
+        : (item.product.category === 'Books' ? 5 : 12);
       const lineTax = lineTotal - (lineTotal / (1 + gstRate / 100));
       taxAmount += lineTax;
 
@@ -1042,11 +1111,13 @@ export const SalesPromotions: React.FC = () => {
 
     const grandTotal = subtotal - discountAmount;
     const orderNo = `INV-EVT-${Date.now().toString().slice(-6)}`;
+    const targetStallId = currentStall?.id || userAssignedStalls[0]?.id;
     const cashierDisplayName = currentStall?.managerName || user?.name || selectedEvent.managerName || 'Stall Manager';
 
-    const newTx: EventTransaction = {
+    const newTx: EventTransaction & { stallId?: string } = {
       id: `etx-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
       eventId: targetEventId,
+      stallId: targetStallId,
       orderNumber: orderNo,
       items: txItems,
       subtotal,
@@ -1058,101 +1129,36 @@ export const SalesPromotions: React.FC = () => {
       cashierName: cashierDisplayName
     };
 
-    // Update event inventory allocations sold quantity strictly for active stall allocations
-    const updatedAllocs = allocations.map(a => {
-      const isTarget = posAllocations.some(pa => pa.id === a.id);
-      if (isTarget) {
-        const cartItem = posCart.find(item => item.product.sku === a.sku);
-        if (cartItem) {
-          return {
-            ...a,
-            soldQty: a.soldQty + cartItem.quantity
-          };
-        }
-      }
-      return a;
-    });
-    setAllocations(updatedAllocs);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('iskcon_erp_allocations', JSON.stringify(updatedAllocs));
-    }
-
-    // Append to transactions list
-    setEventTransactions(prev => [newTx, ...prev]);
-
-    // Persist new transaction to database
     try {
-      await fetch('/api/events/transactions', {
+      const res = await fetch('/api/events/transactions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newTx)
       });
-    } catch (e) {
-      console.warn('Could not persist event transaction to database:', e);
-    }
-
-    // Persist updated sold quantities for each allocated item in database
-    for (const item of posCart) {
-      const matchingAlloc = updatedAllocs.find(a => posAllocations.some(pa => pa.id === a.id) && a.sku === item.product.sku);
-      if (matchingAlloc) {
-        try {
-          await fetch('/api/events/allocations', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(matchingAlloc)
-          });
-        } catch (e) {
-          console.warn('Could not update allocation soldQty in DB:', e);
-        }
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        quickNotification('Checkout Failed', resData?.error || 'Could not record stall checkout in PostgreSQL.', 'alert');
+        return;
       }
+
+      const savedTx: EventTransaction = resData.transaction || newTx;
+      setEventTransactions(prev => [savedTx, ...prev]);
+
+      // Refresh authoritative allocations and transactions from PostgreSQL (POST /api/events/transactions already incremented soldQty & event revenue atomically)
+      await fetchAllocations(targetEventId);
+      await fetchLiveEventData(targetEventId);
+
+      setLastReceipt(savedTx);
+      setReceiptModalOpen(true);
+      setPosCart([]);
+      quickNotification(
+        'Checkout Completed',
+        `Receipt ${orderNo} recorded. Stall inventory and event revenue updated.`,
+        'success'
+      );
+    } catch (e: any) {
+      quickNotification('Database Unavailable', e?.message || 'Could not persist event checkout to PostgreSQL.', 'alert');
     }
-
-    // Update event revenue stats
-    const booksQty = txItems
-      .filter(item => {
-        const prod = products.find(p => p.sku === item.sku);
-        return prod?.category === 'Books';
-      })
-      .reduce((sum, item) => sum + item.quantity, 0);
-
-    const booksRev = txItems
-      .filter(item => {
-        const prod = products.find(p => p.sku === item.sku);
-        return prod?.category === 'Books';
-      })
-      .reduce((sum, item) => sum + item.total, 0);
-
-    const giftsQty = txItems
-      .filter(item => {
-        const prod = products.find(p => p.sku === item.sku);
-        return prod?.category !== 'Books';
-      })
-      .reduce((sum, item) => sum + item.quantity, 0);
-
-    const giftsRev = txItems
-      .filter(item => {
-        const prod = products.find(p => p.sku === item.sku);
-        return prod?.category !== 'Books';
-      })
-      .reduce((sum, item) => sum + item.total, 0);
-
-    await updateEvent(targetEventId, {
-      currentRevenue: selectedEvent.currentRevenue + grandTotal,
-      booksSoldQty: (selectedEvent.booksSoldQty || 0) + booksQty,
-      booksSoldRevenue: (selectedEvent.booksSoldRevenue || 0) + booksRev,
-      giftsSoldQty: (selectedEvent.giftsSoldQty || 0) + giftsQty,
-      giftsSoldRevenue: (selectedEvent.giftsSoldRevenue || 0) + giftsRev
-    });
-
-    // Notify & reset
-    setLastReceipt(newTx);
-    setReceiptModalOpen(true);
-    setPosCart([]);
-    quickNotification(
-      'Checkout Completed',
-      `Receipt ${orderNo} printed. Revenue updated.`,
-      'success'
-    );
   };
 
   // Event Closure and stock refund
@@ -1361,16 +1367,18 @@ export const SalesPromotions: React.FC = () => {
             <Boxes className="w-3.5 h-3.5" />
             <span>Event Workspace</span>
           </button>
-          <button
-            onClick={() => {
-              setIsCreating(true);
-              setActiveTab('directory');
-            }}
-            className="px-4 py-2 text-xs font-bold rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white flex items-center gap-1.5 shadow-sm shadow-amber-600/10"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Event</span>
-          </button>
+          {!isStaffOnly && (
+            <button
+              onClick={() => {
+                setIsCreating(true);
+                setActiveTab('directory');
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white flex items-center gap-1.5 shadow-sm shadow-amber-600/10"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Event</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1587,13 +1595,15 @@ export const SalesPromotions: React.FC = () => {
                                 <span>Workspace</span>
                                 <ChevronRight className="w-3 h-3" />
                               </button>
-                              <button
-                                onClick={() => setEventToDelete(event)}
-                                className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                                title="Move to Recycle Bin"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {!isStaffOnly && (
+                                <button
+                                  onClick={() => setEventToDelete(event)}
+                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                                  title="Move to Recycle Bin"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1710,13 +1720,15 @@ export const SalesPromotions: React.FC = () => {
                         </span>
 
                         <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => setEventToDelete(event)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-                            title="Move to Recycle Bin"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!isStaffOnly && (
+                            <button
+                              onClick={() => setEventToDelete(event)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                              title="Move to Recycle Bin"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             onClick={() => {
                               setSelectedEventId(event.id);
@@ -2191,6 +2203,7 @@ export const SalesPromotions: React.FC = () => {
                               ...prev,
                               stalls: prev.stalls.map(s => s.id === stall.id ? {
                                 ...s,
+                                managerId: matchedStaff ? matchedStaff.id : undefined,
                                 managerEmail: email,
                                 managerName: matchedStaff ? matchedStaff.name : s.managerName,
                                 managerContact: matchedStaff && (matchedStaff as any).phone ? (matchedStaff as any).phone : s.managerContact
@@ -2339,12 +2352,14 @@ export const SalesPromotions: React.FC = () => {
               >
                 Go to Event Directory
               </button>
-              <button
-                onClick={() => setIsCreating(true)}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs"
-              >
-                Create New Event
-              </button>
+              {!isStaffOnly && (
+                <button
+                  onClick={() => setIsCreating(true)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs"
+                >
+                  Create New Event
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -2366,7 +2381,7 @@ export const SalesPromotions: React.FC = () => {
                     }}
                     className="font-bold text-sm bg-transparent border-none text-slate-900 dark:text-white focus:outline-none cursor-pointer"
                   >
-                    {(events || []).map(ev => {
+                    {(directoryEvents || []).map(ev => {
                       if (!ev) return null;
                       return (
                         <option key={ev.id} value={ev.id} className="dark:bg-slate-900">
@@ -2389,7 +2404,7 @@ export const SalesPromotions: React.FC = () => {
                   {selectedEvent?.status || 'UPCOMING'}
                 </span>
 
-              {selectedEvent?.status === 'upcoming' && (
+              {!isStaffOnly && selectedEvent?.status === 'upcoming' && (
                 <button
                   onClick={handleStartEvent}
                   className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-[10px] font-mono shadow-sm"
@@ -2398,7 +2413,7 @@ export const SalesPromotions: React.FC = () => {
                 </button>
               )}
 
-              {selectedEvent?.status === 'active' && (
+              {!isStaffOnly && selectedEvent?.status === 'active' && (
                 <button
                   onClick={handleCloseEvent}
                   className="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-[10px] font-mono shadow-sm"
@@ -2407,7 +2422,7 @@ export const SalesPromotions: React.FC = () => {
                 </button>
               )}
 
-              {selectedEvent?.status === 'active' && (
+              {!isStaffOnly && selectedEvent?.status === 'active' && (
                 <button
                   onClick={handleCancelEvent}
                   className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -3049,12 +3064,14 @@ export const SalesPromotions: React.FC = () => {
                   <p className="text-xs mt-1">
                     This terminal can only accept sales while the event status is **ACTIVE**.
                   </p>
-                  <button
-                    onClick={handleStartEvent}
-                    className="mt-3 px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold"
-                  >
-                    Start & Launch Event POS now
-                  </button>
+                  {!isStaffOnly && (
+                    <button
+                      onClick={handleStartEvent}
+                      className="mt-3 px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold"
+                    >
+                      Start & Launch Event POS now
+                    </button>
+                  )}
                 </div>
               ) : !canAdminOverride && userAssignedStalls.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-center space-y-3">
@@ -3158,10 +3175,8 @@ export const SalesPromotions: React.FC = () => {
                             <p className="font-bold text-xs text-slate-600 dark:text-slate-300">No stock allocated to this stall manifest</p>
                             <p className="text-[11px]">Transfer stock to this stall using the "Inventory & Allocation" tab to begin selling.</p>
                           </div>
-                        ) : products
+                        ) : posCatalogProducts
                           .filter(p => {
-                            const alloc = posAllocations.find(a => a.sku === p.sku);
-                            if (!alloc) return false;
                             const matchesSearch =
                               p.name.toLowerCase().includes(posSearch.toLowerCase()) ||
                               p.sku.toLowerCase().includes(posSearch.toLowerCase()) ||
@@ -3169,8 +3184,9 @@ export const SalesPromotions: React.FC = () => {
                             return matchesSearch;
                           })
                           .map(p => {
-                            const alloc = posAllocations.find(a => a.sku === p.sku)!;
-                            const remaining = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty);
+                            const normSku = (p.sku || '').trim().toUpperCase();
+                            const alloc = posAllocations.find(a => (a.sku || '').trim().toUpperCase() === normSku)!;
+                            const remaining = Math.max(0, alloc.allocatedQty - alloc.soldQty - alloc.damagedQty - (alloc.returnedQty || 0));
 
                             return (
                               <div

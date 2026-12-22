@@ -10,6 +10,9 @@ import {
   ensureSupplierSchema,
 } from './supplierService';
 import { getProducts, ensureProductSchema } from './productService';
+import { ensureBatchSchema } from './batchService';
+import { mapPrismaZone } from './zoneService';
+import { findZoneForReference } from '../warehouseUtils';
 
 export type DuplicateHandlingMode = 'skip' | 'update';
 
@@ -698,9 +701,16 @@ export async function executeBulkImportTransaction(params: {
     const db = requireDatabase();
     await ensureProductSchema();
     await ensureSupplierSchema();
+    await ensureBatchSchema(db);
 
     await db.$transaction(
       async (tx) => {
+        const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+        const allZones = dbZones.map(mapPrismaZone);
+        const resolveImportZoneCode = (rawZone?: string | null) => {
+          const resolved = findZoneForReference(rawZone, allZones, branchId);
+          return resolved?.code || (rawZone || '').trim() || allZones[0]?.code || 'ZA-01';
+        };
         // 1. Create or map suppliers first so every valid product links cleanly
         for (const supPlan of analysis.suppliers) {
           if (supPlan.action === 'reuse' && supPlan.existingSupplierId) {
@@ -799,6 +809,7 @@ export async function executeBulkImportTransaction(params: {
               const targetStatus =
                 targetStock <= 0 ? 'out_of_stock' : targetStock <= r.minStock ? 'low_stock' : 'in_stock';
 
+              const resolvedZoneCode = resolveImportZoneCode(r.warehouseZone || existingProd?.warehouseZone);
               await (tx.product as any).update({
                 where: { id: row.existingProductId },
                 data: {
@@ -814,7 +825,7 @@ export async function executeBulkImportTransaction(params: {
                   minStock: Number(r.minStock),
                   stock: targetStock,
                   status: targetStatus,
-                  warehouseZone: r.warehouseZone || existingProd?.warehouseZone || 'Zone A — Main Retail Floor',
+                  warehouseZone: resolvedZoneCode,
                   supplier: linkedSupplier ? linkedSupplier.name : (r.supplierName || existingProd?.supplier || ''),
                   supplierId: linkedSupplier ? linkedSupplier.id : (existingProd?.supplierId || null),
                   lastUpdated: new Date(),
@@ -839,6 +850,7 @@ export async function executeBulkImportTransaction(params: {
           const stockQty = Math.max(0, r.openingStock);
           const stockStatus =
             stockQty === 0 ? 'out_of_stock' : stockQty <= r.minStock ? 'low_stock' : 'in_stock';
+          const canonicalZone = resolveImportZoneCode(r.warehouseZone);
 
           await (tx.product as any).create({
             data: {
@@ -855,7 +867,7 @@ export async function executeBulkImportTransaction(params: {
               hsnCode: r.hsnCode || null,
               stock: stockQty,
               minStock: Number(r.minStock),
-              warehouseZone: r.warehouseZone || 'Zone A — Main Retail Floor',
+              warehouseZone: canonicalZone,
               batchNo: batchTag,
               barcode: resolvedBarcode,
               imageUrl: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=500&auto=format&fit=crop&q=80',
@@ -880,6 +892,7 @@ export async function executeBulkImportTransaction(params: {
               sellingPrice: Number(r.price),
               totalQuantity: stockQty,
               remainingQuantity: stockQty,
+              warehouseZone: canonicalZone,
               status: stockQty > 0 ? 'in_stock' : 'out_of_stock',
               branchId,
               branchName,
@@ -912,7 +925,7 @@ export async function executeBulkImportTransaction(params: {
                 sku: r.sku,
                 productName: r.name,
                 qtyDelta: stockQty,
-                toZone: r.warehouseZone || 'Zone A — Main Retail Floor',
+                toZone: canonicalZone,
                 branchId,
                 branchName,
                 operator: operatorName,
