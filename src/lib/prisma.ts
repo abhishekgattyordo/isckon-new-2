@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 
 export class DatabaseUnavailableError extends Error {
@@ -30,8 +33,23 @@ export function sanitizeDbErrorMessage(error: unknown): string {
     .trim();
 }
 
+export function resolveDatabaseUrl(): string | undefined {
+  try {
+    const envPath = path.join(process.cwd(), '.env');
+    if (fs.existsSync(envPath)) {
+      const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+      if (Object.prototype.hasOwnProperty.call(parsed, 'DATABASE_URL')) {
+        return parsed.DATABASE_URL.trim();
+      }
+    }
+  } catch {
+    // Fall back to process.env if .env cannot be read
+  }
+  return process.env.DATABASE_URL?.trim();
+}
+
 export function getDatabaseTargetInfo(): { configured: boolean; host: string; database: string } {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = resolveDatabaseUrl();
   if (!isValidPostgresUrl(url)) {
     return {
       configured: false,
@@ -103,15 +121,15 @@ export function isDbUnreachableError(error: unknown): boolean {
 }
 
 export function getPrismaClient(): PrismaClient {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = resolveDatabaseUrl();
   if (!url) {
     throw new DatabaseUnavailableError(
-      'DATABASE_URL is not configured. Please provide a valid PostgreSQL connection string.'
+      'DATABASE_URL is not configured in .env. Please provide a valid PostgreSQL connection string.'
     );
   }
   if (!isValidPostgresUrl(url)) {
     throw new DatabaseUnavailableError(
-      'Invalid DATABASE_URL configuration. Expected a PostgreSQL connection string (postgresql://...).'
+      'Invalid DATABASE_URL configuration in .env. Expected a PostgreSQL connection string (postgresql://...).'
     );
   }
 
@@ -136,7 +154,7 @@ export function requireDatabase(): PrismaClient {
 }
 
 export function canUseDatabase(): boolean {
-  return isValidPostgresUrl(process.env.DATABASE_URL);
+  return isValidPostgresUrl(resolveDatabaseUrl());
 }
 
 export function handlePrismaError(context: string, error: unknown): never {
