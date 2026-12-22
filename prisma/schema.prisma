@@ -410,3 +410,16 @@ model Category {
 
   @@map("categories")
 }
+
+model SalesTag {
+  id         String   @id
+  name       String   @unique
+  discount   Float    @default(0)
+  badgeColor String?  @map("badge_color")
+  category   String?
+  isDefault  Boolean  @default(false) @map("is_default")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("sales_tags")
+}

@@ -496,20 +496,12 @@ export const WarehouseZoneManagement: React.FC = () => {
                     {zone.description || 'No specific operational notes defined.'}
                   </p>
 
-                  {/* Layout info: Aisles & Shelves */}
-                  <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/60 mb-4 text-[11px]">
-                    <div>
-                      <span className="text-slate-400 block text-[10px] uppercase font-mono">Layout</span>
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        {zone.aislesCount || 4} Aisles • {zone.shelvesPerAisle || 4} Shelves
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] uppercase font-mono">Supervisor</span>
-                      <span className="font-bold text-slate-800 dark:text-slate-200 truncate block">
-                        {zone.manager}
-                      </span>
-                    </div>
+                  {/* Supervisor info */}
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/60 mb-4 text-[11px]">
+                    <span className="text-slate-400 block text-[10px] uppercase font-mono">Supervisor</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200 truncate block">
+                      {zone.manager}
+                    </span>
                   </div>
                 </div>
 
@@ -751,49 +743,19 @@ export const WarehouseZoneManagement: React.FC = () => {
                 </div>
               </div>
 
-              {/* Supervisor & Layout */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Zone Supervisor *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Staff Manager Name"
-                    value={formData.manager}
-                    onChange={(e) => setFormData(prev => ({ ...prev, manager: e.target.value }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Aisles Count
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={formData.aislesCount}
-                    onChange={(e) => setFormData(prev => ({ ...prev, aislesCount: Number(e.target.value) }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Shelves / Aisle
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={formData.shelvesPerAisle}
-                    onChange={(e) => setFormData(prev => ({ ...prev, shelvesPerAisle: Number(e.target.value) }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
+              {/* Supervisor */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Zone Supervisor *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Staff Manager Name"
+                  value={formData.manager}
+                  onChange={(e) => setFormData(prev => ({ ...prev, manager: e.target.value }))}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                />
               </div>
 
               {/* Description */}
@@ -952,47 +914,17 @@ export const WarehouseZoneManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Zone Supervisor *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.manager}
-                    onChange={(e) => setFormData(prev => ({ ...prev, manager: e.target.value }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Aisles Count
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={formData.aislesCount}
-                    onChange={(e) => setFormData(prev => ({ ...prev, aislesCount: Number(e.target.value) }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Shelves / Aisle
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={formData.shelvesPerAisle}
-                    onChange={(e) => setFormData(prev => ({ ...prev, shelvesPerAisle: Number(e.target.value) }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white"
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Zone Supervisor *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={formData.manager}
+                  onChange={(e) => setFormData(prev => ({ ...prev, manager: e.target.value }))}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
               </div>
 
               <div className="space-y-1.5">

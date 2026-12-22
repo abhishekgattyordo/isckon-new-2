@@ -755,18 +755,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
 
             {/* Create Tag Form */}
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 if (!newTagName.trim()) {
                   quickNotification('Validation Error', 'Tag name cannot be empty', 'alert');
                   return;
                 }
-                addSalesTag({
+                const saved = await addSalesTag({
                   name: newTagName.trim(),
                   discount: Number(newTagDiscount)
                 });
-                setNewTagName('');
-                setNewTagDiscount(0);
+                if (saved) {
+                  setNewTagName('');
+                  setNewTagDiscount(0);
+                }
               }}
               className="p-5 rounded-2xl bg-amber-50/60 dark:bg-slate-800/60 border border-amber-200 dark:border-slate-700 space-y-4"
             >
@@ -853,14 +855,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               if (!editTagName.trim()) return;
-                              updateSalesTag({
+                              const updated = await updateSalesTag({
                                 ...tag,
                                 name: editTagName.trim(),
                                 discount: Number(editTagDiscount)
                               });
-                              setEditingTagId(null);
+                              if (updated) {
+                                setEditingTagId(null);
+                              }
                             }}
                             className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
                           >
@@ -890,7 +894,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {tag.name !== 'Standard Retail' ? (
+                          {!tag.isDefault && tag.name !== 'Standard Retail' ? (
                             <>
                               <button
                                 type="button"
@@ -906,7 +910,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ initialTab }) => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => deleteSalesTag(tag.id)}
+                                onClick={() => { void deleteSalesTag(tag.id); }}
                                 className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
                                 title="Delete Tag"
                               >

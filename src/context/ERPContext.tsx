@@ -54,16 +54,6 @@ const EMPTY_BRANCH: Branch = {
   isActive: false,
 };
 
-const DEFAULT_SALES_TAGS: SalesTag[] = [
-  {
-    id: 'tag-standard-retail',
-    name: 'Standard Retail',
-    discount: 0,
-    badgeColor: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-    category: 'Retail',
-  },
-];
-
 function sanitizeUserForClient(u: any): UserProfile {
   if (!u || typeof u !== 'object') return EMPTY_USER;
   const { password: _omit, ...rest } = u;
@@ -128,9 +118,10 @@ interface ERPContextType {
   barcodes: BarcodeRecord[];
   addBarcodeRecord: (record: Omit<BarcodeRecord, 'id'>) => void;
   salesTags: SalesTag[];
-  addSalesTag: (tag: Omit<SalesTag, 'id'>) => void;
-  updateSalesTag: (tag: SalesTag) => void;
-  deleteSalesTag: (id: string) => void;
+  addSalesTag: (tag: Omit<SalesTag, 'id'>) => Promise<SalesTag | null>;
+  updateSalesTag: (tag: SalesTag) => Promise<SalesTag | null>;
+  deleteSalesTag: (id: string) => Promise<boolean>;
+  refreshSalesTags: () => Promise<SalesTag[]>;
   user: UserProfile;
   users: UserProfile[];
   addUser: (newUser: Omit<UserProfile, 'id'>) => Promise<UserProfile | null>;
@@ -821,6 +812,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       })
       .catch(() => {});
+
+    fetch('/api/sales-tags', { cache: 'no-store' })
+      .then(r => r.json())
+      .then(data => {
+        if (data.success && Array.isArray(data.salesTags)) {
+          setSalesTags(data.salesTags);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -833,7 +833,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
         const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
 
-        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes, zonesRes] = await Promise.all([
+        const [auditRes, productsRes, inwardRes, ordersRes, eventsRes, usersRes, recycleRes, branchesRes, barcodesRes, batchesRes, allocsRes, suppliersRes, zonesRes, salesTagsRes] = await Promise.all([
           fetch(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
@@ -846,11 +846,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch('/api/events/allocations', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
+          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/sales-tags', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
         ]);
 
         if (fetchId !== activeFetchIdRef.current) {
           return;
+        }
+
+        if (salesTagsRes.success && Array.isArray(salesTagsRes.salesTags)) {
+          setSalesTags(salesTagsRes.salesTags);
         }
 
         if (suppliersRes.success && Array.isArray(suppliersRes.suppliers)) {
@@ -1039,22 +1044,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [barcodes, setBarcodes] = useState<BarcodeRecord[]>([]);
-  const [salesTags, setSalesTags] = useState<SalesTag[]>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('iskcon_erp_sales_tags');
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
-          }
-        } catch (e) {
-          console.error('Error loading sales tags from storage:', e);
-        }
-      }
-    }
-    return DEFAULT_SALES_TAGS;
-  });
+  const [salesTags, setSalesTags] = useState<SalesTag[]>([]);
   const [user, setUser] = useState<UserProfile>(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('iskcon_erp_user');
@@ -1129,11 +1119,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [users, isAuthenticated]);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && salesTags && salesTags.length > 0) {
-      localStorage.setItem('iskcon_erp_sales_tags', JSON.stringify(salesTags));
-    }
-  }, [salesTags]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -2505,51 +2490,101 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
   };
 
-  const addSalesTag = (tagData: Omit<SalesTag, 'id'>) => {
-    const newTag: SalesTag = {
-      ...tagData,
-      id: `tag-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      badgeColor: tagData.badgeColor || (tagData.discount === 100 ? 'bg-red-50 text-red-700 border border-red-200' : tagData.discount > 0 ? 'bg-amber-50 text-[#D97706] border border-amber-200' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300')
-    };
-    setSalesTags(prev => {
-      const updated = [...prev, newTag];
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_sales_tags', JSON.stringify(updated));
+  const refreshSalesTags = async (): Promise<SalesTag[]> => {
+    try {
+      const res = await fetch('/api/sales-tags', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && Array.isArray(data.salesTags)) {
+        setSalesTags(data.salesTags);
+        return data.salesTags;
       }
-      return updated;
-    });
-    logActivity('Create Sales Tag', 'POS / Pricing', newTag.id, `Created sales tag "${newTag.name}" (${newTag.discount}% discount)`);
-    quickNotification('Sales Tag Created', `Added tag "${newTag.name}" with ${newTag.discount}% discount.`, 'success');
-  };
-
-  const updateSalesTag = (tag: SalesTag) => {
-    setSalesTags(prev => {
-      const updated = prev.map(t => t.id === tag.id ? tag : t);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_sales_tags', JSON.stringify(updated));
-      }
-      return updated;
-    });
-    logActivity('Update Sales Tag', 'POS / Pricing', tag.id, `Updated sales tag "${tag.name}" (${tag.discount}% discount)`);
-    quickNotification('Sales Tag Updated', `Updated tag "${tag.name}".`, 'success');
-  };
-
-  const deleteSalesTag = (id: string) => {
-    const target = salesTags.find(t => t.id === id);
-    if (target?.name === 'Standard Retail') {
-      quickNotification('Cannot Delete', 'Standard Retail tag is required by the system.', 'alert');
-      return;
+    } catch (e) {
+      console.warn('Failed to refresh sales tags:', e);
     }
-    setSalesTags(prev => {
-      const updated = prev.filter(t => t.id !== id);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('iskcon_erp_sales_tags', JSON.stringify(updated));
+    return salesTags;
+  };
+
+  const addSalesTag = async (tagData: Omit<SalesTag, 'id'>): Promise<SalesTag | null> => {
+    try {
+      const res = await fetch('/api/sales-tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(tagData),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.salesTag) {
+        quickNotification('Sales Tag Save Failed', data?.error || 'Could not save sales tag to PostgreSQL.', 'alert');
+        return null;
       }
-      return updated;
-    });
-    if (target) {
-      logActivity('Delete Sales Tag', 'POS / Pricing', id, `Deleted sales tag "${target.name}"`);
-      quickNotification('Sales Tag Removed', `Deleted tag "${target.name}".`, 'warning');
+
+      const savedTag: SalesTag = data.salesTag;
+      setSalesTags(prev => [...prev.filter(t => t.id !== savedTag.id), savedTag]);
+      logActivity('Create Sales Tag', 'POS / Pricing', savedTag.id, `Created sales tag "${savedTag.name}" (${savedTag.discount}% discount)`);
+      quickNotification('Sales Tag Created', `Saved tag "${savedTag.name}" (${savedTag.discount}% discount) to PostgreSQL.`, 'success');
+      return savedTag;
+    } catch (e: any) {
+      quickNotification('Sales Tag Save Failed', e?.message || 'Database error while creating sales tag.', 'alert');
+      return null;
+    }
+  };
+
+  const updateSalesTag = async (tag: SalesTag): Promise<SalesTag | null> => {
+    try {
+      const res = await fetch('/api/sales-tags', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: tag.id,
+          name: tag.name,
+          discount: tag.discount,
+          badgeColor: tag.badgeColor,
+          category: tag.category,
+          isDefault: tag.isDefault,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.salesTag) {
+        quickNotification('Sales Tag Update Failed', data?.error || 'Could not update sales tag in PostgreSQL.', 'alert');
+        return null;
+      }
+
+      const updatedTag: SalesTag = data.salesTag;
+      setSalesTags(prev => prev.map(t => (t.id === updatedTag.id ? updatedTag : t)));
+      logActivity('Update Sales Tag', 'POS / Pricing', updatedTag.id, `Updated sales tag "${updatedTag.name}" (${updatedTag.discount}% discount)`);
+      quickNotification('Sales Tag Updated', `Updated tag "${updatedTag.name}" in PostgreSQL.`, 'success');
+      return updatedTag;
+    } catch (e: any) {
+      quickNotification('Sales Tag Update Failed', e?.message || 'Database error while updating sales tag.', 'alert');
+      return null;
+    }
+  };
+
+  const deleteSalesTag = async (id: string): Promise<boolean> => {
+    const target = salesTags.find(t => t.id === id);
+    if (target?.isDefault || target?.name === 'Standard Retail') {
+      quickNotification('Cannot Delete', 'Standard Retail default tag is required by the system.', 'alert');
+      return false;
+    }
+
+    try {
+      const res = await fetch(`/api/sales-tags?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        quickNotification('Sales Tag Delete Failed', data?.error || 'Could not delete sales tag from PostgreSQL.', 'alert');
+        return false;
+      }
+
+      setSalesTags(prev => prev.filter(t => t.id !== id));
+      if (target) {
+        logActivity('Delete Sales Tag', 'POS / Pricing', id, `Deleted sales tag "${target.name}"`);
+        quickNotification('Sales Tag Removed', `Deleted tag "${target.name}" from PostgreSQL.`, 'warning');
+      }
+      return true;
+    } catch (e: any) {
+      quickNotification('Sales Tag Delete Failed', e?.message || 'Database error while deleting sales tag.', 'alert');
+      return false;
     }
   };
 
@@ -3259,6 +3294,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addSalesTag,
         updateSalesTag,
         deleteSalesTag,
+        refreshSalesTags,
         user,
         users,
         addUser,

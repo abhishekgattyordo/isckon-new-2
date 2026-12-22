@@ -145,7 +145,7 @@ export const LoginPage: React.FC = () => {
           accessibleBranchIds: ['*'],
           shift: '24/7 Global Oversight',
           isActive: true,
-          permissions: ['dashboard', 'products', 'inward', 'inventory', 'barcode', 'pos', 'events', 'reports', 'settings', 'audit', 'recycle_bin']
+          permissions: ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'pos', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin']
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -543,6 +543,31 @@ export const LoginPage: React.FC = () => {
                   )}
                 </button>
               </form>
+
+              {/* First-time Database Setup Prompt when no staff accounts exist */}
+              {!isLoadingStaff && !staffLoadError && availableUsers.length === 0 && (
+                <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                      Fresh Database Detected
+                    </p>
+                    <p className="text-[11px] text-indigo-700 dark:text-indigo-300/90 leading-snug mt-0.5">
+                      No staff accounts exist yet. Create your first Super Admin account to get started.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateSuperAdminError('');
+                      setIsCreateSuperAdminModalOpen(true);
+                    }}
+                    className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Create Super Admin</span>
+                  </button>
+                </div>
+              )}
 
               {/* Direct Secondary Passcode Reset Button */}
               <div className="flex items-center justify-center pt-2 border-t border-slate-200/50 dark:border-slate-800/80">

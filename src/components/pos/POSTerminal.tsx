@@ -148,10 +148,13 @@ export const POSTerminal: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'cash' | 'upi'>('upi');
   const [customerName, setCustomerName] = useState('Bhakta John');
   
-  // Set default active tag from context salesTags
+  // Set default active tag from context salesTags (preserving active custom ad-hoc tags)
   const [activeTag, setActiveTag] = useState<SalesTag | null>(null);
   useEffect(() => {
     if (salesTags && salesTags.length > 0) {
+      if (activeTag?.isCustom || activeTag?.id?.startsWith('custom-adhoc-')) {
+        return;
+      }
       const exists = salesTags.find(t => t.id === activeTag?.id);
       if (!exists) {
         setActiveTag(salesTags[0]);
@@ -185,7 +188,7 @@ export const POSTerminal: React.FC = () => {
   const [customTagName, setCustomTagName] = useState('Special VIP Discount');
   const [customTagType, setCustomTagType] = useState<'percentage' | 'flat'>('percentage');
   const [customTagValue, setCustomTagValue] = useState<number | string>(10);
-  const [customTagCategory, setCustomTagCategory] = useState<string>('Books & Scriptures');
+  const [customTagCategory, setCustomTagCategory] = useState<string>('All Categories');
   const [isAddCategoryModalOpen, setIsAddCategoryModalOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
@@ -328,18 +331,32 @@ export const POSTerminal: React.FC = () => {
   const cartTotalItems = cart.length;
   const cartTotalUnits = cart.reduce((acc, item) => acc + item.quantity, 0);
 
-  const isFlatDiscount = activeTag && (activeTag as any).type === 'flat';
+  const doesTagApplyToCategory = (tag: SalesTag | null, productCategory?: string): boolean => {
+    if (!tag || tag.discount <= 0) return false;
+    const tagCat = (tag.category || '').trim();
+    if (!tagCat || tagCat.toLowerCase() === 'all categories' || tagCat.toLowerCase() === 'all') {
+      return true;
+    }
+    return tagCat.toLowerCase() === (productCategory || '').trim().toLowerCase();
+  };
+
+  const isFlatDiscount = activeTag?.type === 'flat';
   const discountVal = activeTag?.discount || 0;
-  const discountAmount = isFlatDiscount 
-    ? Math.min(cartRawSubtotal, discountVal) 
-    : (cartRawSubtotal * discountVal) / 100;
+  const eligibleCartSubtotal = cart.reduce((acc, item) => {
+    if (!doesTagApplyToCategory(activeTag, item.product.category)) return acc;
+    return acc + ((item.sellingPrice ?? item.product.price) * item.quantity);
+  }, 0);
+  const discountAmount = isFlatDiscount
+    ? (eligibleCartSubtotal > 0 ? Math.min(eligibleCartSubtotal, discountVal) : 0)
+    : (eligibleCartSubtotal * discountVal) / 100;
 
   const cartSubtotalAfterDiscount = Math.max(0, cartRawSubtotal - discountAmount);
 
-  // Dynamic, item-specific GST calculation with proportional discount allocation
+  // Dynamic, item-specific GST calculation with proportional discount allocation across eligible items
   const cartTax = cart.reduce((acc, item) => {
     const itemTotal = (item.sellingPrice ?? item.product.price) * item.quantity;
-    const itemRatio = cartRawSubtotal > 0 ? itemTotal / cartRawSubtotal : 0;
+    const isEligible = doesTagApplyToCategory(activeTag, item.product.category);
+    const itemRatio = isEligible && eligibleCartSubtotal > 0 ? itemTotal / eligibleCartSubtotal : 0;
     const itemDiscount = discountAmount * itemRatio;
     const effectiveItemTotal = Math.max(0, itemTotal - itemDiscount);
     const taxRate = getProductTaxRate(item.product);
@@ -1105,7 +1122,11 @@ export const POSTerminal: React.FC = () => {
       timestamp: new Date().toISOString(),
       cashierName: user?.name || 'Radha Govinda Das',
       customerName: customerName || 'Walk-in Devotee',
-      salesTag: activeTag?.name || 'Standard Retail',
+      salesTag: activeTag
+        ? (activeTag.category && activeTag.category !== 'All Categories'
+          ? `${activeTag.name} (${activeTag.category})`
+          : activeTag.name)
+        : 'Standard Retail',
       stallId: activeStall?.id,
       stallName: activeStall?.stallName,
       eventId: activeStall?.eventId,
@@ -1372,11 +1393,12 @@ export const POSTerminal: React.FC = () => {
                 <Tag className="w-4 h-4" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-bold text-[#111827] dark:text-white">Active Sales Tag</span>
                   {activeTag && activeTag.discount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-[10px] border border-emerald-200/80 dark:border-emerald-800/80">
-                      {activeTag.discount}% OFF APPLIED
+                      {isFlatDiscount ? `₹${activeTag.discount} OFF APPLIED` : `${activeTag.discount}% OFF APPLIED`}
+                      {activeTag.category && activeTag.category !== 'All Categories' ? ` • ${activeTag.category}` : ''}
                     </span>
                   )}
                 </div>
@@ -1391,6 +1413,7 @@ export const POSTerminal: React.FC = () => {
                 <select
                   value={activeTag?.id || ''}
                   onChange={(e) => {
+                    if (activeTag && activeTag.id === e.target.value) return;
                     const found = salesTags.find(t => t.id === e.target.value);
                     if (found) {
                       setActiveTag(found);
@@ -1399,6 +1422,11 @@ export const POSTerminal: React.FC = () => {
                   }}
                   className="w-full pl-3.5 pr-8 py-2.5 rounded-xl bg-amber-50/40 dark:bg-slate-800 border border-[#E8E2D9] dark:border-slate-700 text-xs font-semibold text-[#1F1916] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D97706] appearance-none cursor-pointer shadow-2xs transition-all hover:bg-amber-50/80"
                 >
+                  {activeTag && !salesTags.some(t => t.id === activeTag.id) && (
+                    <option value={activeTag.id}>
+                      🏷️ {activeTag.name} ({isFlatDiscount ? `-₹${activeTag.discount}` : `-${activeTag.discount}%`}{activeTag.category ? ` • ${activeTag.category}` : ''})
+                    </option>
+                  )}
                   {salesTags.map(tag => (
                     <option key={tag.id} value={tag.id}>
                       🏷️ {tag.name} {tag.discount > 0 ? `(-${tag.discount}% Discount)` : '(0% Regular Retail)'}
@@ -1512,7 +1540,8 @@ export const POSTerminal: React.FC = () => {
                 const effectivePrice = getEffectiveProductPrice(product, batches);
                 const effectiveBatchNo = getEffectiveBatchNo(product, batches);
                 const batchInfo = getMultiBatchInfo(product.sku, batches);
-                const discountedPrice = activeTag && activeTag.discount > 0
+                const tagMatchesProduct = !isFlatDiscount && doesTagApplyToCategory(activeTag, product.category);
+                const discountedPrice = tagMatchesProduct && activeTag
                   ? effectivePrice * (1 - activeTag.discount / 100)
                   : effectivePrice;
 
@@ -1569,7 +1598,7 @@ export const POSTerminal: React.FC = () => {
                       </div>
                       <div className="pt-2.5 mt-2 border-t border-[#E8E2D9] dark:border-slate-800 flex items-center justify-between">
                         <div>
-                          {activeTag && activeTag.discount > 0 ? (
+                          {tagMatchesProduct && activeTag && activeTag.discount > 0 ? (
                             <div className="flex flex-col">
                               <span className="text-[10px] text-[#786C65] line-through font-mono">{settings.currencySymbol}{effectivePrice.toFixed(2)}</span>
                               <span className="font-bold font-mono text-xs text-[#15803D]">
@@ -1603,7 +1632,8 @@ export const POSTerminal: React.FC = () => {
                 const effectivePrice = getEffectiveProductPrice(product, batches);
                 const effectiveBatchNo = getEffectiveBatchNo(product, batches);
                 const batchInfo = getMultiBatchInfo(product.sku, batches);
-                const discountedPrice = activeTag && activeTag.discount > 0
+                const tagMatchesProduct = !isFlatDiscount && doesTagApplyToCategory(activeTag, product.category);
+                const discountedPrice = tagMatchesProduct && activeTag
                   ? effectivePrice * (1 - activeTag.discount / 100)
                   : effectivePrice;
                 const inCart = cart.find(item => item.product.id === product.id);
@@ -1670,7 +1700,7 @@ export const POSTerminal: React.FC = () => {
                     {/* Right: Pricing & Cart controls */}
                     <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800 shrink-0">
                       <div className="text-left sm:text-right">
-                        {activeTag && activeTag.discount > 0 ? (
+                        {tagMatchesProduct && activeTag && activeTag.discount > 0 ? (
                           <div className="flex flex-col sm:items-end">
                             <span className="text-[10px] text-[#786C65] line-through font-mono">
                               {settings.currencySymbol}{effectivePrice.toFixed(2)}
@@ -1796,7 +1826,8 @@ export const POSTerminal: React.FC = () => {
                   </label>
                   {activeTag && activeTag.discount > 0 && (
                     <span className="text-[10px] font-bold font-mono px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60">
-                      {activeTag.discount}% OFF
+                      {isFlatDiscount ? `₹${activeTag.discount} OFF` : `${activeTag.discount}% OFF`}
+                      {activeTag.category && activeTag.category !== 'All Categories' ? ` • ${activeTag.category}` : ''}
                     </span>
                   )}
                 </div>
@@ -1804,6 +1835,7 @@ export const POSTerminal: React.FC = () => {
                   <select
                     value={activeTag?.id || ''}
                     onChange={(e) => {
+                      if (activeTag && activeTag.id === e.target.value) return;
                       const found = salesTags.find(t => t.id === e.target.value);
                       if (found) {
                         setActiveTag(found);
@@ -1812,6 +1844,11 @@ export const POSTerminal: React.FC = () => {
                     }}
                     className="w-full pl-3 pr-8 py-2 rounded-xl bg-[#FAFAFA] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#111827] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#2563EB] appearance-none cursor-pointer"
                   >
+                    {activeTag && !salesTags.some(t => t.id === activeTag.id) && (
+                      <option value={activeTag.id}>
+                        🏷️ {activeTag.name} ({isFlatDiscount ? `-₹${activeTag.discount}` : `-${activeTag.discount}%`}{activeTag.category ? ` • ${activeTag.category}` : ''})
+                      </option>
+                    )}
                     {salesTags.map(tag => (
                       <option key={tag.id} value={tag.id}>
                         🏷️ {tag.name} {tag.discount > 0 ? `(-${tag.discount}% Discount)` : '(0% Regular Retail)'}
@@ -1838,7 +1875,10 @@ export const POSTerminal: React.FC = () => {
             <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
               {cart.map((item, cIdx) => {
                 const itemPrice = item.sellingPrice ?? item.product.price;
-                const effectivePrice = itemPrice * (1 - (activeTag?.discount || 0) / 100);
+                const tagAppliesToItem = !isFlatDiscount && doesTagApplyToCategory(activeTag, item.product.category);
+                const effectivePrice = tagAppliesToItem && activeTag
+                  ? itemPrice * (1 - activeTag.discount / 100)
+                  : itemPrice;
                 const itemTaxRate = getProductTaxRate(item.product);
                 const currentTotalForProduct = cart
                   .filter(c => c.product.id === item.product.id)
@@ -1860,7 +1900,7 @@ export const POSTerminal: React.FC = () => {
                       <p className="font-semibold text-xs text-[#111827] dark:text-white truncate">{item.product.name}</p>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1">
                         <span className="text-xs font-mono font-bold text-[#10B981]">₹{effectivePrice.toFixed(2)}</span>
-                        {activeTag && activeTag.discount > 0 && (
+                        {tagAppliesToItem && activeTag && activeTag.discount > 0 && (
                           <span className="text-[10px] text-[#6B7280] line-through font-mono">₹{itemPrice.toFixed(2)}</span>
                         )}
                         <span className="text-[9px] bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-400 px-1.5 py-0.5 rounded-sm font-mono whitespace-nowrap">
@@ -1932,7 +1972,10 @@ export const POSTerminal: React.FC = () => {
               </div>
               {activeTag && activeTag.discount > 0 && (
                 <div className="flex justify-between text-[#10B981] font-medium">
-                  <span>Discount ({activeTag.name})</span>
+                  <span>
+                    Discount ({activeTag.name}
+                    {activeTag.category && activeTag.category !== 'All Categories' ? ` • ${activeTag.category}` : ''})
+                  </span>
                   <span className="font-mono">-₹{discountAmount.toFixed(2)}</span>
                 </div>
               )}
@@ -2507,14 +2550,16 @@ export const POSTerminal: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             if (!editTagName.trim()) return;
-                            updateSalesTag({
+                            const updated = await updateSalesTag({
                               ...tag,
                               name: editTagName.trim(),
                               discount: Number(editTagDiscount)
                             });
-                            setEditingTagId(null);
+                            if (updated) {
+                              setEditingTagId(null);
+                            }
                           }}
                           className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1"
                         >
@@ -2538,7 +2583,7 @@ export const POSTerminal: React.FC = () => {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        {tag.name !== 'Standard Retail' ? (
+                        {!tag.isDefault && tag.name !== 'Standard Retail' ? (
                           <>
                             <button
                               type="button"
@@ -2555,7 +2600,7 @@ export const POSTerminal: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
-                                deleteSalesTag(tag.id);
+                                void deleteSalesTag(tag.id);
                               }}
                               className="text-xs text-rose-600 hover:text-rose-800 hover:underline font-medium px-1.5 py-1 rounded"
                             >
@@ -2574,15 +2619,17 @@ export const POSTerminal: React.FC = () => {
 
             {/* Form to add tag */}
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 if (!newTagName.trim()) return;
-                addSalesTag({
+                const saved = await addSalesTag({
                   name: newTagName.trim(),
                   discount: Number(newTagDiscount)
                 });
-                setNewTagName('');
-                setNewTagDiscount(0);
+                if (saved) {
+                  setNewTagName('');
+                  setNewTagDiscount(0);
+                }
               }}
               className="p-4 rounded-xl bg-amber-50/50 dark:bg-slate-800/50 border border-amber-100 dark:border-slate-700 space-y-3"
             >
@@ -2855,11 +2902,12 @@ export const POSTerminal: React.FC = () => {
                   return;
                 }
 
-                const newCustomTag: SalesTag & { type?: 'percentage' | 'flat'; isCustom?: boolean; category?: string } = {
+                const newCustomTag: SalesTag = {
                   id: `custom-adhoc-${Date.now()}`,
                   name: customTagName.trim() || 'Custom Ad-hoc Discount',
                   discount: val,
                   type: customTagType,
+                  isCustom: true,
                   category: customTagCategory,
                   badgeColor: 'bg-purple-100 text-purple-700'
                 };
@@ -2868,7 +2916,7 @@ export const POSTerminal: React.FC = () => {
                 setIsCustomTagModalOpen(false);
                 quickNotification(
                   'Custom Ad-hoc Tag Applied',
-                  `Applied "${newCustomTag.name}" (${val}${customTagType === 'flat' ? '₹' : '%'} OFF) to current cart session.`,
+                  `Applied "${newCustomTag.name}" (${val}${customTagType === 'flat' ? '₹' : '%'} OFF • ${customTagCategory}) to current cart session.`,
                   'success'
                 );
               }}
@@ -2908,12 +2956,14 @@ export const POSTerminal: React.FC = () => {
                   onChange={(e) => setCustomTagCategory(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                 >
+                  <option value="All Categories">All Categories</option>
                   {Array.from(new Set([
                     ...(masterCategories || []).map(c => c.name),
+                    ...(products || []).map(p => p.category),
                     ...(effectiveCatalog || []).map(p => p.category),
                     'Books & Scriptures',
                     'General Merchandise'
-                  ])).filter(Boolean).sort().map(cat => (
+                  ])).filter(c => Boolean(c) && c !== 'All Categories').sort().map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
                 </select>

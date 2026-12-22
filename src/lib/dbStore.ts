@@ -27,7 +27,6 @@ interface MemoryDbStore {
   settings: SystemSettings | null;
   auditLogs: AuditLog[];
   stockMovements: StockMovement[];
-  salesTags: SalesTag[];
   users: UserProfile[];
   zones: WarehouseZone[];
   eventAllocations: EventAllocation[];
@@ -52,7 +51,6 @@ const store: MemoryDbStore = globalForMemoryDb.__iskconMemoryDb ?? {
   settings: null,
   auditLogs: [],
   stockMovements: [],
-  salesTags: [],
   users: [],
   zones: [],
   eventAllocations: [],
@@ -95,9 +93,6 @@ export class MemoryDb {
 
   static get stockMovements(): StockMovement[] { return store.stockMovements; }
   static set stockMovements(v: StockMovement[]) { store.stockMovements = v; }
-
-  static get salesTags(): SalesTag[] { return store.salesTags; }
-  static set salesTags(v: SalesTag[]) { store.salesTags = v; }
 
   static get users(): UserProfile[] { return store.users; }
   static set users(v: UserProfile[]) { store.users = v; }

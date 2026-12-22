@@ -64,10 +64,10 @@ export function getDefaultPermissionsForRole(role: UserProfile['role']): (Module
     case 'Super Admin':
     case 'Administrator':
     case 'System Admin':
-      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'reports', 'settings', 'audit', 'recycle_bin'];
+      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
     case 'Branch Admin':
     case 'Store Manager':
-      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'reports', 'settings', 'audit', 'recycle_bin'];
+      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
     case 'Warehouse Manager':
       return ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'reports'];
     case 'Store Executive':

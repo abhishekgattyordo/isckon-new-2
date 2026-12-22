@@ -217,9 +217,14 @@ export interface CartItem {
 export interface SalesTag {
   id: string;
   name: string;
-  discount: number; // percentage (0 to 100)
+  discount: number; // percentage (0 to 100) or flat INR when type === 'flat'
+  type?: 'percentage' | 'flat';
+  isCustom?: boolean;
+  isDefault?: boolean;
   badgeColor?: string;
   category?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type PaymentMethod = 'cash' | 'upi' | 'card' | 'split' | 'apple_pay';
