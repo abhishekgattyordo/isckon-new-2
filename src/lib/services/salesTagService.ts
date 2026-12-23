@@ -1,5 +1,5 @@
 import { SalesTag } from '../../types';
-import { requireDatabase, handlePrismaError } from '../prisma';
+import { requireDatabase, handlePrismaError, withDbRetry } from '../prisma';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 function getDefaultBadgeColor(discount: number): string {
@@ -28,9 +28,11 @@ function mapPrismaSalesTag(t: any): SalesTag {
 export async function getSalesTags(): Promise<SalesTag[]> {
   try {
     const db = requireDatabase();
-    const rows = await db.salesTag.findMany({
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { name: 'asc' }],
-    });
+    const rows = await withDbRetry(() =>
+      db.salesTag.findMany({
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { name: 'asc' }],
+      })
+    );
     return rows.map(mapPrismaSalesTag);
   } catch (error) {
     handlePrismaError('getSalesTags', error);

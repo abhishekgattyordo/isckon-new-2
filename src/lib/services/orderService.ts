@@ -306,23 +306,64 @@ export async function createOrder(
       }
 
       // Standard central store order: validate and deduct central product & FIFO batch stock
+      const resolvedProdByIndex = new Map<number, any>();
+      const requestedQtyByProdId = new Map<string, number>();
+
       if (newOrder.items && Array.isArray(newOrder.items)) {
-        for (const cartItem of newOrder.items) {
-          const prod = await tx.product.findFirst({
-            where: {
-              OR: [
-                { id: cartItem.product?.id },
-                { sku: cartItem.product?.sku },
-              ],
-            },
-          });
-          if (prod && prod.stock < Number(cartItem.quantity)) {
+        for (let idx = 0; idx < newOrder.items.length; idx++) {
+          const cartItem = newOrder.items[idx];
+          const qty = Math.max(0, Number(cartItem.quantity || 0));
+          const rawId = (cartItem.product?.id || '').trim();
+          const rawSku = (cartItem.product?.sku || '').trim();
+
+          const orFilters: any[] = [];
+          if (rawId) orFilters.push({ id: rawId });
+          if (rawSku) orFilters.push({ sku: { equals: rawSku, mode: 'insensitive' } });
+
+          const prod = orFilters.length > 0
+            ? await tx.product.findFirst({
+                where: {
+                  isDeleted: false,
+                  OR: orFilters,
+                },
+              })
+            : null;
+
+          if (!prod) {
             const err: any = new Error(
-              `Insufficient stock for ${prod.name || prod.sku}. Available: ${prod.stock}, requested: ${cartItem.quantity}`
+              `Product "${cartItem.product?.name || rawSku || rawId}" was not found in central inventory.`
+            );
+            err.status = 404;
+            throw err;
+          }
+
+          resolvedProdByIndex.set(idx, prod);
+          const cumulativeRequested = (requestedQtyByProdId.get(prod.id) || 0) + qty;
+          requestedQtyByProdId.set(prod.id, cumulativeRequested);
+
+          if (prod.stock < cumulativeRequested) {
+            const err: any = new Error(
+              `Insufficient stock for ${prod.name || prod.sku}. Available: ${prod.stock}, requested: ${cumulativeRequested}`
             );
             err.status = 400;
             throw err;
           }
+        }
+      }
+
+      let effectiveOrderBranchId = (newOrder.branchId || '').trim();
+      let effectiveOrderBranchName = (newOrder.branchName || '').trim();
+      if (!effectiveOrderBranchId || effectiveOrderBranchId === 'all-branches') {
+        const defaultBranch = await tx.branch.findFirst({
+          where: { status: 'active' },
+          orderBy: [{ isMain: 'desc' }, { name: 'asc' }],
+          select: { id: true, name: true },
+        });
+        if (defaultBranch) {
+          effectiveOrderBranchId = defaultBranch.id;
+          if (!effectiveOrderBranchName) effectiveOrderBranchName = defaultBranch.name;
+        } else {
+          effectiveOrderBranchId = '';
         }
       }
 
@@ -337,8 +378,8 @@ export async function createOrder(
           paymentMethod: newOrder.paymentMethod,
           timestamp: newOrder.timestamp,
           cashierName: newOrder.cashierName,
-          branchId: newOrder.branchId,
-          branchName: newOrder.branchName,
+          branchId: effectiveOrderBranchId || null,
+          branchName: effectiveOrderBranchName || null,
           customerPhone: newOrder.customerPhone,
           customerName: newOrder.customerName,
           salesTag: newOrder.salesTag,
@@ -347,46 +388,72 @@ export async function createOrder(
           stallName: undefined,
           eventId: undefined,
           items: {
-            create: (newOrder.items || []).map(item => ({
-              productId: item.product.id,
-              productSku: item.product.sku,
-              productName: item.product.name,
-              productCategory: item.product.category,
-              productPrice: Number(item.sellingPrice ?? item.product.price),
-              quantity: Number(item.quantity),
-              discountPercent: Number(item.discountPercent || 0),
-              customNote: item.customNote,
-            })),
+            create: (newOrder.items || []).map((item, idx) => {
+              const resolved = resolvedProdByIndex.get(idx);
+              return {
+                productId: resolved?.id || item.product.id,
+                productSku: resolved?.sku || item.product.sku,
+                productName: item.product.name || resolved?.name || 'Item',
+                productCategory: item.product.category || resolved?.category || 'General',
+                productPrice: Number(item.sellingPrice ?? item.product.price),
+                quantity: Number(item.quantity),
+                discountPercent: Number(item.discountPercent || 0),
+                customNote: item.customNote,
+              };
+            }),
           },
         },
         include: { items: true },
       });
 
       if (newOrder.items && Array.isArray(newOrder.items)) {
-        const batchDeductionItems = newOrder.items.map(item => ({
-          sku: item.product.sku,
-          quantity: Number(item.quantity),
-          batchId: item.batchId || undefined,
-        }));
+        const batchDeductionItems = newOrder.items.map((item, idx) => {
+          const resolved = resolvedProdByIndex.get(idx);
+          return {
+            sku: resolved?.sku || item.product.sku,
+            quantity: Number(item.quantity),
+            batchId: item.batchId || undefined,
+          };
+        });
         await deductBatchesInTransaction(tx, batchDeductionItems);
 
-        for (const cartItem of newOrder.items) {
-          const prod = await tx.product.findFirst({
-            where: {
-              OR: [
-                { id: cartItem.product?.id },
-                { sku: cartItem.product?.sku },
-              ],
+        const runningStockByProdId = new Map<string, number>();
+
+        for (let idx = 0; idx < newOrder.items.length; idx++) {
+          const cartItem = newOrder.items[idx];
+          const prod = resolvedProdByIndex.get(idx);
+          if (!prod) continue;
+
+          const qty = Math.max(0, Number(cartItem.quantity || 0));
+          const currentStock = runningStockByProdId.has(prod.id)
+            ? (runningStockByProdId.get(prod.id) as number)
+            : prod.stock;
+          const newStock = Math.max(0, currentStock - qty);
+          runningStockByProdId.set(prod.id, newStock);
+
+          await tx.product.update({
+            where: { id: prod.id },
+            data: {
+              stock: newStock,
+              status: newStock === 0 ? 'out_of_stock' : newStock <= (prod.minStock || 5) ? 'low_stock' : 'in_stock',
+              lastUpdated: new Date(),
             },
           });
-          if (prod) {
-            const newStock = Math.max(0, prod.stock - Number(cartItem.quantity));
-            await tx.product.update({
-              where: { id: prod.id },
+
+          if (qty > 0) {
+            await tx.stockMovement.create({
               data: {
-                stock: newStock,
-                status: newStock === 0 ? 'out_of_stock' : newStock <= (prod.minStock || 5) ? 'low_stock' : 'in_stock',
-                lastUpdated: new Date(),
+                id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 8)}`,
+                sku: prod.sku,
+                productName: prod.name,
+                type: 'pos_sale',
+                qtyDelta: -qty,
+                fromZone: prod.warehouseZone || undefined,
+                operator: newOrder.cashierName || 'Cashier',
+                referenceNo: newOrder.orderNumber,
+                batchNo: prod.batchNo || undefined,
+                branchId: prod.branchId || effectiveOrderBranchId || null,
+                branchName: prod.branchName || effectiveOrderBranchName || null,
               },
             });
           }
@@ -394,7 +461,7 @@ export async function createOrder(
       }
 
       return createdOrder;
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     return mapOrder(dbOrder);
   } catch (error) {

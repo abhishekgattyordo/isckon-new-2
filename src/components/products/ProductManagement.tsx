@@ -34,7 +34,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { generateEan13Barcode } from '../../lib/barcodeUtils';
-import { getEffectiveProductPrice, getEffectiveBatchNo, findZoneForReference } from '../../lib/warehouseUtils';
+import { getEffectiveProductPrice, getEffectiveBatchNo, getActiveBatch, findZoneForReference } from '../../lib/warehouseUtils';
 import { isBranchAdmin } from '../../lib/authUtils';
 import { BulkProductImportModal } from './BulkProductImportModal';
 
@@ -396,7 +396,7 @@ const CategorySearchDropdown: React.FC<CategorySearchDropdownProps> = ({
 };
 
 export const ProductManagement: React.FC = () => {
-  const { user, products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, currentBranch, suppliers, categories: dbCategories, addCategory } = useERP();
+  const { user, products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, updateBatchPricing, currentBranch, suppliers, categories: dbCategories, addCategory } = useERP();
   
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [searchQuery, setSearchQuery] = useState('');
@@ -407,6 +407,10 @@ export const ProductManagement: React.FC = () => {
   
   const [viewingBatchesProduct, setViewingBatchesProduct] = useState<Product | null>(null);
   const [batchSearchQuery, setBatchSearchQuery] = useState('');
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [batchEditCost, setBatchEditCost] = useState<string>('');
+  const [batchEditSell, setBatchEditSell] = useState<string>('');
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
   const [selectedDetailProduct, setSelectedDetailProduct] = useState<Product | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   
@@ -515,8 +519,9 @@ export const ProductManagement: React.FC = () => {
     selectedIds.forEach(id => {
       const prod = products.find(p => p.id === id);
       if (prod) {
-        const newPrice = Number((prod.price * (1 - pct / 100)).toFixed(2));
-        updateProduct(id, { price: newPrice });
+        const currentEffPrice = getEffectiveProductPrice(prod, batches);
+        const newPrice = Number((currentEffPrice * (1 - pct / 100)).toFixed(2));
+        updateProduct(id, { price: newPrice, syncActiveBatchPrice: true });
       }
     });
     quickNotification('Bulk Discount Applied', `Reduced price by ${pct}% on ${selectedIds.length} items.`, 'success');
@@ -550,7 +555,15 @@ export const ProductManagement: React.FC = () => {
         item.warehouseZone ||
         zones[0]?.code ||
         '';
-      setFormData({ ...item, warehouseZone: resolvedZoneCode, taxRate: item.taxRate ?? 5 });
+      const activeBatch = getActiveBatch(item.sku, batches);
+      setFormData({
+        ...item,
+        price: getEffectiveProductPrice(item, batches),
+        cost: activeBatch ? activeBatch.costPrice : item.cost,
+        batchNo: getEffectiveBatchNo(item, batches) || item.batchNo,
+        warehouseZone: resolvedZoneCode,
+        taxRate: item.taxRate ?? 5
+      });
     }
     setActiveDrawer(item);
   };
@@ -589,7 +602,8 @@ export const ProductManagement: React.FC = () => {
           taxRate: taxRateVal,
           stock: stockVal > 0 ? stockVal : existing.stock,
           minStock: minVal,
-          status: computedStatus
+          status: computedStatus,
+          syncActiveBatchPrice: true
         });
         quickNotification('Product Updated', `SKU ${formData.sku} already existed; updated existing product record instead of duplicating.`, 'info');
         setActiveDrawer(null);
@@ -630,9 +644,10 @@ export const ProductManagement: React.FC = () => {
         taxRate: taxRateVal,
         stock: stockVal,
         minStock: minVal,
-        status: computedStatus
+        status: computedStatus,
+        syncActiveBatchPrice: true
       });
-      quickNotification('Product Updated', `Saved changes for ${formData.sku}.`, 'success');
+      quickNotification('Product Updated', `Saved changes for ${formData.sku} (active batch pricing synced).`, 'success');
     }
 
     setActiveDrawer(null);
@@ -1297,6 +1312,25 @@ export const ProductManagement: React.FC = () => {
                       />
                     </div>
                   </div>
+                  {activeDrawer && activeDrawer !== 'new' && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/40 text-[11px]">
+                      <span className="text-amber-800 dark:text-amber-300 font-medium">
+                        Syncs active FIFO batch <span className="font-mono font-bold">{formData.batchNo || activeDrawer.batchNo}</span> without changing other batches.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = activeDrawer;
+                          setActiveDrawer(null);
+                          setEditingBatchId(null);
+                          setViewingBatchesProduct(target);
+                        }}
+                        className="shrink-0 font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        Edit Individual Batches →
+                      </button>
+                    </div>
+                  )}
 
                   {/* GST Percentage Option & Calculation */}
                   <div className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40 space-y-2.5">
@@ -1576,8 +1610,9 @@ export const ProductManagement: React.FC = () => {
             {/* Modal Body Table */}
             <div className="p-6 overflow-y-auto flex-1">
               {(() => {
+                const targetSkuNorm = (viewingBatchesProduct.sku || '').trim().toUpperCase();
                 // 1. Get all batches for this product SKU
-                let filtered = batches.filter(b => b.sku === viewingBatchesProduct.sku);
+                let filtered = batches.filter(b => (b.sku || '').trim().toUpperCase() === targetSkuNorm);
                 
                 // 2. Filter by batchSearchQuery if any
                 if (batchSearchQuery.trim()) {
@@ -1589,12 +1624,22 @@ export const ProductManagement: React.FC = () => {
                   );
                 }
                 
+                const sortFifo = (a: typeof batches[number], b: typeof batches[number]) => {
+                  const dA = a.receivedDate || '';
+                  const dB = b.receivedDate || '';
+                  if (dA !== dB) return dA.localeCompare(dB);
+                  const cA = a.createdAt || '';
+                  const cB = b.createdAt || '';
+                  if (cA && cB && cA !== cB) return cA.localeCompare(cB);
+                  return (a.id || a.batchNo || '').localeCompare(b.id || b.batchNo || '');
+                };
+
                 // 3. Sort by receivedDate ascending (FIFO: oldest first)
-                const sortedBatches = filtered.sort((a, b) => a.receivedDate.localeCompare(b.receivedDate));
+                const sortedBatches = [...filtered].sort(sortFifo);
 
                 const activeBatchesSorted = batches
-                  .filter(b => b.sku === viewingBatchesProduct.sku && b.remainingQuantity > 0)
-                  .sort((a, b) => a.receivedDate.localeCompare(b.receivedDate));
+                  .filter(b => (b.sku || '').trim().toUpperCase() === targetSkuNorm && b.remainingQuantity > 0)
+                  .sort(sortFifo);
 
                 if (sortedBatches.length === 0) {
                   return (
@@ -1605,6 +1650,24 @@ export const ProductManagement: React.FC = () => {
                     </div>
                   );
                 }
+
+                const handleSaveInlineBatch = async (batchId: string) => {
+                  const nextCost = Number(batchEditCost);
+                  const nextSell = Number(batchEditSell);
+                  if (!Number.isFinite(nextCost) || nextCost < 0 || !Number.isFinite(nextSell) || nextSell < 0) {
+                    quickNotification('Invalid Amount', 'Please enter valid non-negative Cost and Selling amounts.', 'warning');
+                    return;
+                  }
+                  setIsSavingBatch(true);
+                  const updated = await updateBatchPricing(batchId, {
+                    costPrice: nextCost,
+                    sellingPrice: nextSell,
+                  });
+                  setIsSavingBatch(false);
+                  if (updated) {
+                    setEditingBatchId(null);
+                  }
+                };
 
                 return (
                   <div className="overflow-x-auto">
@@ -1617,11 +1680,13 @@ export const ProductManagement: React.FC = () => {
                           <th className="pb-3 px-3">Unit Costs (Cost / Sell)</th>
                           <th className="pb-3 px-3 text-right">Stock (Remaining / Total)</th>
                           <th className="pb-3 px-3 text-center">Inward Reference</th>
+                          <th className="pb-3 px-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                         {sortedBatches.map(batch => {
                           const activeIndex = activeBatchesSorted.findIndex(b => b.id === batch.id);
+                          const isEditingThis = editingBatchId === batch.id;
                           
                           return (
                             <tr key={batch.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/50 transition-colors">
@@ -1652,12 +1717,41 @@ export const ProductManagement: React.FC = () => {
                                 {batch.receivedDate}
                               </td>
                               <td className="py-3 px-3">
-                                <div className="text-slate-800 dark:text-slate-200 font-medium">
-                                  Cost: <span className="text-emerald-600 dark:text-emerald-400 font-mono">₹{batch.costPrice.toFixed(2)}</span>
-                                </div>
-                                <div className="text-slate-500 mt-0.5">
-                                  Sell: <span className="text-indigo-600 dark:text-indigo-400 font-mono font-semibold">₹{batch.sellingPrice.toFixed(2)}</span>
-                                </div>
+                                {isEditingThis ? (
+                                  <div className="flex flex-col gap-1.5 min-w-[140px]">
+                                    <label className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+                                      <span className="w-8">Cost:</span>
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={batchEditCost}
+                                        onChange={e => setBatchEditCost(e.target.value)}
+                                        className="w-24 px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                      />
+                                    </label>
+                                    <label className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+                                      <span className="w-8">Sell:</span>
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={batchEditSell}
+                                        onChange={e => setBatchEditSell(e.target.value)}
+                                        className="w-24 px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-indigo-400 dark:border-indigo-600 font-mono font-bold text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                      />
+                                    </label>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="text-slate-800 dark:text-slate-200 font-medium">
+                                      Cost: <span className="text-emerald-600 dark:text-emerald-400 font-mono">₹{batch.costPrice.toFixed(2)}</span>
+                                    </div>
+                                    <div className="text-slate-500 mt-0.5">
+                                      Sell: <span className="text-indigo-600 dark:text-indigo-400 font-mono font-semibold">₹{batch.sellingPrice.toFixed(2)}</span>
+                                    </div>
+                                  </>
+                                )}
                               </td>
                               <td className="py-3 px-3 text-right">
                                 <div className="font-bold text-slate-900 dark:text-white">
@@ -1676,6 +1770,41 @@ export const ProductManagement: React.FC = () => {
                                   <span className="text-slate-300 font-mono">—</span>
                                 )}
                               </td>
+                              <td className="py-3 px-3 text-right">
+                                {isEditingThis ? (
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isSavingBatch}
+                                      onClick={() => handleSaveInlineBatch(batch.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {isSavingBatch ? '...' : 'Save'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingBatch}
+                                      onClick={() => setEditingBatchId(null)}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBatchId(batch.id);
+                                      setBatchEditCost(String(batch.costPrice ?? 0));
+                                      setBatchEditSell(String(batch.sellingPrice ?? 0));
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold border border-indigo-200/70 dark:border-indigo-800/50 transition-colors cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Edit Price</span>
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           );
                         })}
@@ -1692,6 +1821,7 @@ export const ProductManagement: React.FC = () => {
                 onClick={() => {
                   setViewingBatchesProduct(null);
                   setBatchSearchQuery('');
+                  setEditingBatchId(null);
                 }}
                 className="px-5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors"
               >

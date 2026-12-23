@@ -13,9 +13,9 @@ export class DatabaseUnavailableError extends Error {
   }
 }
 
-const globalForPrisma = global as unknown as {
-  prisma: PrismaClient | undefined;
-  prismaUrl: string | undefined;
+const globalForPrisma = globalThis as unknown as {
+  __iskconPrisma: PrismaClient | undefined;
+  __iskconPrismaUrl: string | undefined;
   lastDbErrorLogAt?: number;
 };
 
@@ -27,10 +27,46 @@ export function isValidPostgresUrl(url?: string | null): boolean {
 
 export function sanitizeDbErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error || 'Database error');
-  const firstLine = raw.split('\n')[0] || raw;
-  return firstLine
+  const lines = raw
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const rootLine =
+    lines.find(l =>
+      /FATAL:|EMAXCONNSESSION|max clients|Error querying the database|Can't reach database|Timed out fetching|P10\d\d|P20\d\d|Unique constraint/i.test(
+        l
+      )
+    ) || lines.join(' | ');
+  return (rootLine || raw)
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://***')
+    .slice(0, 400)
     .trim();
+}
+
+function applySafePoolParams(rawUrl?: string): string | undefined {
+  if (!rawUrl || !isValidPostgresUrl(rawUrl)) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('connection_limit')) {
+      parsed.searchParams.set('connection_limit', '3');
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', '30');
+    }
+    if (!parsed.searchParams.has('connect_timeout')) {
+      parsed.searchParams.set('connect_timeout', '15');
+    }
+    if (
+      parsed.hostname.includes('pooler.supabase.com') &&
+      parsed.port === '6543' &&
+      !parsed.searchParams.has('pgbouncer')
+    ) {
+      parsed.searchParams.set('pgbouncer', 'true');
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 export function resolveDatabaseUrl(): string | undefined {
@@ -44,16 +80,16 @@ export function resolveDatabaseUrl(): string | undefined {
         !fileUrl ||
         fileUrl.includes('username:password@localhost');
       if (!isPlaceholder) {
-        return fileUrl;
+        return applySafePoolParams(fileUrl);
       }
       if (!envFallback && fileUrl) {
-        return fileUrl;
+        return applySafePoolParams(fileUrl);
       }
     }
   } catch {
     // Fall back to process.env if .env cannot be read
   }
-  return envFallback;
+  return applySafePoolParams(envFallback);
 }
 
 export function getDatabaseTargetInfo(): { configured: boolean; host: string; database: string } {
@@ -106,6 +142,7 @@ export function isDbUnreachableError(error: unknown): boolean {
     code === 'P1013' ||
     code === 'P1014' ||
     code === 'P1017' ||
+    code === 'P2024' ||
     code === 'ECONNREFUSED' ||
     code === 'ETIMEDOUT' ||
     code === 'EHOSTUNREACH' ||
@@ -120,12 +157,41 @@ export function isDbUnreachableError(error: unknown): boolean {
     msg.includes('EHOSTUNREACH') ||
     msg.includes('ENOTFOUND') ||
     msg.includes('ECONNRESET') ||
+    msg.includes('EMAXCONNSESSION') ||
+    msg.includes('max clients reached') ||
+    msg.includes('Max client connections reached') ||
+    msg.includes('too many clients') ||
+    msg.includes('remaining connection slots are reserved') ||
     msg.includes('Connection terminated unexpectedly') ||
     msg.includes('Connection refused') ||
     msg.includes('Authentication failed') ||
     msg.includes('authentication failed') ||
     msg.includes('Timed out fetching a new connection')
   );
+}
+
+export async function withDbRetry<T>(fn: () => Promise<T>, retries = 2, delayMs = 250): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = String((err as any)?.message || '');
+      const isTransientPoolErr =
+        msg.includes('EMAXCONNSESSION') ||
+        msg.includes('max clients reached') ||
+        msg.includes('Max client connections reached') ||
+        msg.includes('too many clients') ||
+        msg.includes('Timed out fetching a new connection') ||
+        (err as any)?.code === 'P2024';
+      if (!isTransientPoolErr || attempt === retries) {
+        throw err;
+      }
+      await new Promise(resolve => setTimeout(resolve, delayMs * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 export function getPrismaClient(): PrismaClient {
@@ -141,20 +207,20 @@ export function getPrismaClient(): PrismaClient {
     );
   }
 
-  if (!globalForPrisma.prisma || globalForPrisma.prismaUrl !== url) {
-    if (globalForPrisma.prisma && globalForPrisma.prismaUrl !== url) {
-      globalForPrisma.prisma.$disconnect().catch(() => {});
+  if (!globalForPrisma.__iskconPrisma || globalForPrisma.__iskconPrismaUrl !== url) {
+    if (globalForPrisma.__iskconPrisma && globalForPrisma.__iskconPrismaUrl !== url) {
+      globalForPrisma.__iskconPrisma.$disconnect().catch(() => {});
     }
-    globalForPrisma.prisma = new PrismaClient({
+    globalForPrisma.__iskconPrisma = new PrismaClient({
       datasources: {
         db: { url },
       },
       log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
     });
-    globalForPrisma.prismaUrl = url;
+    globalForPrisma.__iskconPrismaUrl = url;
   }
 
-  return globalForPrisma.prisma;
+  return globalForPrisma.__iskconPrisma;
 }
 
 export function requireDatabase(): PrismaClient {

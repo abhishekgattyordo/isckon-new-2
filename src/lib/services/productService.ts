@@ -67,7 +67,7 @@ function mapPrismaProduct(p: any, batchInfo?: { price: number; batchNo: string }
     p.sku?.startsWith('VRN-') || p.warehouseZone?.includes('Vrindavan') ? 'branch-vrindavan-store' :
     p.sku?.startsWith('BOM-') || p.warehouseZone?.includes('Mumbai') ? 'branch-mumbai-juhu' :
     p.sku?.startsWith('DEL-') || p.warehouseZone?.includes('Delhi') ? 'branch-delhi-glory' :
-    'branch-mayapur-hq'
+    ''
   );
   const bName = p.branchName || (
     bId === 'branch-mangalore' ? 'Mangalore ISKCON Jagannath Mandir' :
@@ -75,7 +75,7 @@ function mapPrismaProduct(p: any, batchInfo?: { price: number; batchNo: string }
     bId === 'branch-vrindavan-store' ? 'Vrindavan Krishna Balaram Mandir' :
     bId === 'branch-mumbai-juhu' ? 'Mumbai Juhu Hare Krishna Land' :
     bId === 'branch-delhi-glory' ? 'Delhi Glory of India Centre' :
-    'Mayapur HQ Central'
+    ''
   );
 
   return {
@@ -276,6 +276,7 @@ export async function getProducts(
     if (!isStallScopedQuery && !isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
+        { branchId: 'all-branches' },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
         { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
       ];
@@ -402,8 +403,19 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
       const resolvedZone = findZoneForReference(prodData.warehouseZone, allZones, rawBranchId);
       const canonicalZone = resolvedZone?.code || prodData.warehouseZone || allZones[0]?.code || 'Zone A';
 
-      const branchId = rawBranchId || resolvedZone?.branchId || 'branch-mayapur-hq';
-      const branchName = rawBranchName || resolvedZone?.branchName || 'Mayapur HQ Central';
+      let branchId = rawBranchId || (resolvedZone?.branchId && !isGlobalBranchFilter(resolvedZone.branchId) ? resolvedZone.branchId : '');
+      let branchName = rawBranchName || resolvedZone?.branchName || '';
+      if (!branchId) {
+        const defaultBranch = await tx.branch.findFirst({
+          where: { status: 'active' },
+          orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+          select: { id: true, name: true },
+        });
+        if (defaultBranch) {
+          branchId = defaultBranch.id;
+          branchName = defaultBranch.name;
+        }
+      }
 
       const created = await tx.product.create({
         data: {
@@ -429,8 +441,8 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           rating: Number(prodData.rating || 5),
           description: prodData.description,
           tags,
-          branchId,
-          branchName,
+          branchId: branchId || null,
+          branchName: branchName || null,
           isDeleted: false,
         },
       });
@@ -448,8 +460,8 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           remainingQuantity: initialStock,
           warehouseZone: canonicalZone,
           status: initialStock > 0 ? 'in_stock' : 'out_of_stock',
-          branchId,
-          branchName,
+          branchId: branchId || null,
+          branchName: branchName || null,
           createdAt: new Date(),
         },
       });
@@ -462,6 +474,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
             productName: prodData.name,
             barcodeValue: autoBarcode,
             batchNo: batchTag,
+            batchId,
             format: 'code128',
             template: 'retail_tag_1x2',
             generatedAt: new Date().toISOString(),
@@ -473,7 +486,7 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
       }
 
       return created;
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     return mapPrismaProduct(dbProd);
   } catch (error) {
@@ -481,7 +494,10 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
   }
 }
 
-export async function updateProductService(id: string, updates: Partial<Product>): Promise<Product | null> {
+export async function updateProductService(
+  id: string,
+  updates: Partial<Product> & { syncActiveBatchPrice?: boolean }
+): Promise<Product | null> {
   try {
     const db = requireDatabase();
     await ensureProductSchema();
@@ -545,8 +561,51 @@ export async function updateProductService(id: string, updates: Partial<Product>
         });
       }
 
+      if (
+        updates.syncActiveBatchPrice &&
+        (updates.price !== undefined || updates.cost !== undefined)
+      ) {
+        const activeFifoBatch =
+          (await tx.inventoryBatch.findFirst({
+            where: {
+              sku: { equals: saved.sku, mode: 'insensitive' },
+              remainingQuantity: { gt: 0 },
+            },
+            orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+          })) ||
+          (await tx.inventoryBatch.findFirst({
+            where: { sku: { equals: saved.sku, mode: 'insensitive' } },
+            orderBy: [{ receivedDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }));
+
+        if (activeFifoBatch) {
+          await tx.inventoryBatch.update({
+            where: { id: activeFifoBatch.id },
+            data: {
+              ...(updates.price !== undefined ? { sellingPrice: Number(updates.price) } : {}),
+              ...(updates.cost !== undefined ? { costPrice: Number(updates.cost) } : {}),
+            },
+          });
+          await tx.barcodeRecord.updateMany({
+            where: {
+              OR: [
+                { batchId: activeFifoBatch.id },
+                {
+                  sku: { equals: saved.sku, mode: 'insensitive' },
+                  batchNo: activeFifoBatch.batchNo,
+                },
+              ],
+            },
+            data: {
+              ...(updates.price !== undefined ? { sellingPrice: Number(updates.price) } : {}),
+              ...(updates.cost !== undefined ? { purchaseCost: Number(updates.cost) } : {}),
+            },
+          });
+        }
+      }
+
       return saved;
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     return mapPrismaProduct(updated);
   } catch (error) {
@@ -636,13 +695,19 @@ export async function permanentDeleteProductService(id: string): Promise<boolean
       if (!existing && !binEntry) return false;
 
       if (existing) {
+        await tx.inventoryBatch.deleteMany({
+          where: { sku: { equals: existing.sku, mode: 'insensitive' } },
+        });
+        await tx.barcodeRecord.deleteMany({
+          where: { sku: { equals: existing.sku, mode: 'insensitive' } },
+        });
         await tx.product.delete({ where: { id } });
       }
       await tx.recycleBin.deleteMany({
         where: { entityType: 'product', entityId: id },
       });
       return true;
-    });
+    }, { maxWait: 10000, timeout: 30000 });
   } catch (error) {
     handlePrismaError('permanentDeleteProductService', error);
   }

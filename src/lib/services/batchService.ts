@@ -764,3 +764,108 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
   }
 }
 
+export async function updateBatchPricingService(
+  id: string,
+  updates: { sellingPrice?: number; costPrice?: number; edition?: string; operator?: string; operatorRole?: string }
+): Promise<InventoryBatch | null> {
+  if (!id || !id.trim()) {
+    throw makeValidationError('Batch ID is required.');
+  }
+
+  const nextSelling =
+    updates.sellingPrice !== undefined ? Number(updates.sellingPrice) : undefined;
+  const nextCost =
+    updates.costPrice !== undefined ? Number(updates.costPrice) : undefined;
+
+  if (nextSelling !== undefined && (!Number.isFinite(nextSelling) || nextSelling < 0)) {
+    throw makeValidationError('Selling price must be a non-negative number.');
+  }
+  if (nextCost !== undefined && (!Number.isFinite(nextCost) || nextCost < 0)) {
+    throw makeValidationError('Cost price must be a non-negative number.');
+  }
+
+  try {
+    const db = requireDatabase();
+    await ensureBatchSchema(db);
+
+    const updatedBatch = await db.$transaction(async tx => {
+      const existing = await tx.inventoryBatch.findUnique({ where: { id } });
+      if (!existing) return null;
+
+      const saved = await tx.inventoryBatch.update({
+        where: { id },
+        data: {
+          ...(nextSelling !== undefined ? { sellingPrice: nextSelling } : {}),
+          ...(nextCost !== undefined ? { costPrice: nextCost } : {}),
+          ...(updates.edition !== undefined ? { edition: updates.edition.trim() || null } : {}),
+        },
+      });
+
+      // Sync linked barcode print labels for this batch
+      await tx.barcodeRecord.updateMany({
+        where: {
+          OR: [
+            { batchId: saved.id },
+            {
+              sku: { equals: saved.sku, mode: 'insensitive' },
+              batchNo: saved.batchNo,
+            },
+          ],
+        },
+        data: {
+          ...(nextSelling !== undefined ? { sellingPrice: nextSelling } : {}),
+          ...(nextCost !== undefined ? { purchaseCost: nextCost } : {}),
+        },
+      });
+
+      // If this batch is the current active FIFO batch (or latest batch when all depleted), sync Product master price/cost
+      const activeFifo = await tx.inventoryBatch.findFirst({
+        where: {
+          sku: { equals: saved.sku, mode: 'insensitive' },
+          remainingQuantity: { gt: 0 },
+        },
+        orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+      const fallbackLatest = !activeFifo
+        ? await tx.inventoryBatch.findFirst({
+            where: { sku: { equals: saved.sku, mode: 'insensitive' } },
+            orderBy: [{ receivedDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          })
+        : null;
+
+      const authoritativeBatch = activeFifo || fallbackLatest;
+      if (authoritativeBatch && authoritativeBatch.id === saved.id) {
+        await tx.product.updateMany({
+          where: { sku: { equals: saved.sku, mode: 'insensitive' } },
+          data: {
+            ...(nextSelling !== undefined ? { price: nextSelling } : {}),
+            ...(nextCost !== undefined ? { cost: nextCost } : {}),
+            batchNo: saved.batchNo,
+            lastUpdated: new Date(),
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          staffName: updates.operator || 'Administrator',
+          role: updates.operatorRole || 'Admin',
+          branch: saved.branchName || 'All Branches',
+          branchId: saved.branchId || null,
+          action: 'Batch Pricing Updated',
+          module: 'Inventory',
+          referenceNo: saved.batchNo,
+          details: `Updated batch ${saved.batchNo} (${saved.sku}) pricing${nextSelling !== undefined ? ` • Sell: ₹${nextSelling}` : ''}${nextCost !== undefined ? ` • Cost: ₹${nextCost}` : ''}.`,
+          timestamp: new Date(),
+        },
+      });
+
+      return saved;
+    }, { maxWait: 10000, timeout: 30000 });
+
+    return updatedBatch ? mapBatchRecord(updatedBatch) : null;
+  } catch (error) {
+    handlePrismaError('updateBatchPricingService', error);
+  }
+}

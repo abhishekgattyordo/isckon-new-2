@@ -130,6 +130,8 @@ export interface InwardItem {
   id: string;
   sku: string;
   name: string;
+  category?: string;
+  unit?: string;
   quantity: number;
   unitCost: number;
   sellingPrice?: number; // Retail sales price entered during inward

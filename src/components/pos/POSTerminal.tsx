@@ -424,18 +424,55 @@ export const POSTerminal: React.FC = () => {
     const cleanInputDigits = toDigits(cleanInput);
 
     // 1. FAST LOCAL SYNC MATCH: Check BarcodeRecord or Batches for batch-bound price isolation
-    const matchedBarcodeRecord = barcodes.find(b => b.barcodeValue === cleanInput || b.batchNo === cleanInput);
+    const matchedBarcodeRecords = barcodes.filter(b => b.barcodeValue === cleanInput || b.batchNo === cleanInput);
     let targetBatch: any | undefined;
     let foundProduct: Product | undefined;
 
-    if (matchedBarcodeRecord) {
+    if (matchedBarcodeRecords.length > 0) {
+      const firstRec = matchedBarcodeRecords[0];
       foundProduct =
-        effectiveCatalog.find(p => p.sku.toLowerCase() === matchedBarcodeRecord.sku.toLowerCase()) ||
-        products.find(p => p.sku.toLowerCase() === matchedBarcodeRecord.sku.toLowerCase());
-      if (matchedBarcodeRecord.batchId) {
-        targetBatch = batches.find(b => b.id === matchedBarcodeRecord.batchId);
-      } else if (matchedBarcodeRecord.batchNo) {
-        targetBatch = batches.find(b => b.batchNo === matchedBarcodeRecord.batchNo && b.sku === matchedBarcodeRecord.sku);
+        effectiveCatalog.find(p => p.sku.toLowerCase() === firstRec.sku.toLowerCase()) ||
+        products.find(p => p.sku.toLowerCase() === firstRec.sku.toLowerCase());
+
+      // Pin a specific batch ONLY when an exact batchNo was scanned or pick the oldest
+      // active (FIFO, remainingQuantity > 0) batch for this barcode. Never pin exhausted batches.
+      const exactBatchScan = matchedBarcodeRecords.find(
+        b => b.batchNo && b.batchNo.toLowerCase() === cleanInput.toLowerCase()
+      );
+      if (exactBatchScan) {
+        const exactBatch = batches.find(
+          b =>
+            (exactBatchScan.batchId
+              ? b.id === exactBatchScan.batchId
+              : (b.batchNo === exactBatchScan.batchNo && b.sku === exactBatchScan.sku)) &&
+            Number(b.remainingQuantity) > 0
+        );
+        if (exactBatch) targetBatch = exactBatch;
+      } else {
+        const activeMatchedBatches = matchedBarcodeRecords
+          .map(rec =>
+            batches.find(
+              b =>
+                (rec.batchId
+                  ? b.id === rec.batchId
+                  : (b.batchNo === rec.batchNo && b.sku === rec.sku)) &&
+                Number(b.remainingQuantity) > 0
+            )
+          )
+          .filter((b): b is NonNullable<typeof b> => Boolean(b))
+          .sort((a, b) => {
+            const dA = a.receivedDate || '';
+            const dB = b.receivedDate || '';
+            if (dA !== dB) return dA.localeCompare(dB);
+            const cA = a.createdAt || '';
+            const cB = b.createdAt || '';
+            if (cA && cB && cA !== cB) return cA.localeCompare(cB);
+            return (a.id || '').localeCompare(b.id || '');
+          });
+
+        if (activeMatchedBatches.length > 0) {
+          targetBatch = activeMatchedBatches[0];
+        }
       }
     }
 
@@ -1177,8 +1214,8 @@ export const POSTerminal: React.FC = () => {
       stallName: activeStall?.stallName,
       eventId: activeStall?.eventId,
       terminal: activeStall ? `Stall: ${activeStall.stallName}` : 'Counter-1',
-      branchId: currentBranch?.id || 'branch-mayapur-hq',
-      branchName: currentBranch?.name || 'Mayapur HQ Central'
+      branchId: currentBranch?.id || '',
+      branchName: currentBranch?.name || ''
     };
     addOrder(newOrderPayload);
     setLastOrder(newOrderPayload);
@@ -1967,13 +2004,13 @@ export const POSTerminal: React.FC = () => {
                       <span className="w-6 text-center font-mono font-semibold text-xs">{item.quantity}</span>
                       <button
                         onClick={() => {
-                          if (item.quantity + 1 > maxStock) {
+                          if (currentTotalForProduct + 1 > maxStock) {
                             quickNotification('Stock Limit Reached', `Cannot exceed available stock of ${maxStock}`, 'warning');
                             return;
                           }
                           updateCartQuantity(item.product.id, item.quantity + 1, item.batchId);
                         }}
-                        disabled={item.quantity >= maxStock}
+                        disabled={currentTotalForProduct >= maxStock}
                         className="w-7 h-7 rounded-lg bg-[#FFFFFF] dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 text-[#111827] dark:text-white flex items-center justify-center font-bold text-xs hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />

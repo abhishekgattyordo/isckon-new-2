@@ -24,7 +24,31 @@ function mapDbProduct(p: any): Product {
     rating: Number(p.rating || 5),
     description: p.description || undefined,
     tags: Array.isArray(p.tags) ? p.tags : [],
+    taxRate: p.taxRate !== undefined && p.taxRate !== null ? Number(p.taxRate) : undefined,
+    branchId: p.branchId || '',
+    branchName: p.branchName || '',
   };
+}
+
+async function mapProductWithActiveBatch(db: any, p: any): Promise<Product> {
+  const mapped = mapDbProduct(p);
+  try {
+    const activeBatch = await db.inventoryBatch.findFirst({
+      where: {
+        sku: { equals: p.sku, mode: 'insensitive' },
+        remainingQuantity: { gt: 0 },
+      },
+      orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    });
+    if (activeBatch) {
+      mapped.price = Number(activeBatch.sellingPrice);
+      mapped.cost = Number(activeBatch.costPrice);
+      mapped.batchNo = activeBatch.batchNo || mapped.batchNo;
+    }
+  } catch {
+    // Keep product master price on lookup fallback
+  }
+  return mapped;
 }
 
 export async function GET(req: NextRequest) {
@@ -60,7 +84,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         type: 'product',
-        product: mapDbProduct(dbProduct),
+        product: await mapProductWithActiveBatch(db, dbProduct),
         dbConnected: true,
       });
     }
@@ -77,28 +101,30 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         type: 'product',
-        product: mapDbProduct(dbProduct),
+        product: await mapProductWithActiveBatch(db, dbProduct),
         dbConnected: true,
       });
     }
 
-    // 3. Match by BarcodeRecord barcode_value
-    const barcodeRecord = await db.barcodeRecord.findFirst({
+    // 3. Match by BarcodeRecord barcode_value (prefer active FIFO batch if multiple batches share barcode)
+    const barcodeRecords = await db.barcodeRecord.findMany({
       where: {
         OR: [
           { barcodeValue: { equals: cleanInput, mode: 'insensitive' } },
           ...(cleanInputDigits.length >= 6 ? [{ barcodeValue: cleanInputDigits }] : []),
         ],
       },
+      orderBy: { generatedAt: 'asc' },
     });
 
-    if (barcodeRecord) {
+    if (barcodeRecords.length > 0) {
+      const firstRec = barcodeRecords[0];
       dbProduct = await db.product.findFirst({
         where: {
           isDeleted: false,
           OR: [
-            { sku: { equals: barcodeRecord.sku, mode: 'insensitive' } },
-            { sku: { contains: barcodeRecord.sku, mode: 'insensitive' } },
+            { sku: { equals: firstRec.sku, mode: 'insensitive' } },
+            { sku: { contains: firstRec.sku, mode: 'insensitive' } },
           ],
         },
       });
@@ -107,7 +133,7 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
           success: true,
           type: 'product',
-          product: mapDbProduct(dbProduct),
+          product: await mapProductWithActiveBatch(db, dbProduct),
           dbConnected: true,
         });
       }

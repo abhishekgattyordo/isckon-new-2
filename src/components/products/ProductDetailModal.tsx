@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Product } from '../../types';
 import { BarcodeView } from '../barcode/BarcodeView';
 import { useERP } from '../../context/ERPContext';
-import { getEffectiveProductPrice } from '../../lib/warehouseUtils';
+import { getEffectiveProductPrice, getEffectiveBatchNo, getActiveBatch } from '../../lib/warehouseUtils';
 import {
   X,
   Edit3,
@@ -40,16 +40,51 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onClose,
   onEdit,
 }) => {
-  const { deleteProduct, batches, movements } = useERP();
+  const { deleteProduct, batches, movements, updateBatchPricing, quickNotification } = useERP();
   const [activeTab, setActiveTab] = useState<'overview' | 'inventory' | 'pricing' | 'history' | 'audit'>('overview');
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [batchEditCost, setBatchEditCost] = useState<string>('');
+  const [batchEditSell, setBatchEditSell] = useState<string>('');
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
 
+  const activeBatch = getActiveBatch(product.sku, batches);
   const effectivePrice = getEffectiveProductPrice(product, batches);
-  const margin = Math.round(((effectivePrice - product.cost) / effectivePrice) * 100);
-  const profitPerUnit = effectivePrice - product.cost;
+  const effectiveCost = activeBatch ? activeBatch.costPrice : product.cost;
+  const effectiveBatchNo = getEffectiveBatchNo(product, batches) || product.batchNo;
+  const margin = effectivePrice > 0 ? Math.round(((effectivePrice - effectiveCost) / effectivePrice) * 100) : 0;
+  const profitPerUnit = effectivePrice - effectiveCost;
 
-  // Find associated batches and stock movements for this SKU
-  const productBatches = batches.filter(b => b.sku.toLowerCase() === product.sku.toLowerCase());
+  // Find associated batches and stock movements for this SKU (FIFO sorted)
+  const productBatches = batches
+    .filter(b => b.sku.trim().toLowerCase() === product.sku.trim().toLowerCase())
+    .sort((a, b) => {
+      const dA = a.receivedDate || '';
+      const dB = b.receivedDate || '';
+      if (dA !== dB) return dA.localeCompare(dB);
+      const cA = a.createdAt || '';
+      const cB = b.createdAt || '';
+      if (cA && cB && cA !== cB) return cA.localeCompare(cB);
+      return (a.id || a.batchNo || '').localeCompare(b.id || b.batchNo || '');
+    });
   const productMovements = movements.filter(m => m.sku.toLowerCase() === product.sku.toLowerCase());
+
+  const handleSaveBatchInline = async (batchId: string) => {
+    const nextCost = Number(batchEditCost);
+    const nextSell = Number(batchEditSell);
+    if (!Number.isFinite(nextCost) || nextCost < 0 || !Number.isFinite(nextSell) || nextSell < 0) {
+      quickNotification('Invalid Amount', 'Please enter valid non-negative Cost and Selling amounts.', 'warning');
+      return;
+    }
+    setIsSavingBatch(true);
+    const updated = await updateBatchPricing(batchId, {
+      costPrice: nextCost,
+      sellingPrice: nextSell,
+    });
+    setIsSavingBatch(false);
+    if (updated) {
+      setEditingBatchId(null);
+    }
+  };
 
   const handleDelete = () => {
     if (confirm(`Are you sure you want to delete product "${product.name}"?`)) {
@@ -219,7 +254,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-800">
                     <div className="text-[10px] font-mono text-slate-400 font-bold uppercase">Active Batch No.</div>
-                    <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">{product.batchNo}</div>
+                    <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">{effectiveBatchNo}</div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-800 col-span-2">
@@ -269,29 +304,93 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Received Date</th>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Cost / Price</th>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Quantity</th>
-                        <th className="p-3.5 border-b border-slate-200 dark:border-slate-800 text-right">Status</th>
+                        <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Status</th>
+                        <th className="p-3.5 border-b border-slate-200 dark:border-slate-800 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {productBatches.length > 0 ? (
-                        productBatches.map(b => (
-                          <tr key={b.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/50">
-                            <td className="p-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{b.batchNo}</td>
-                            <td className="p-3.5 font-medium">{b.edition || 'Standard Edition'}</td>
-                            <td className="p-3.5 font-mono text-slate-500">{b.receivedDate}</td>
-                            <td className="p-3.5 font-mono">₹{b.costPrice} / ₹{b.sellingPrice}</td>
-                            <td className="p-3.5 font-bold">{b.remainingQuantity} / {b.totalQuantity}</td>
-                            <td className="p-3.5 text-right">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-600">
-                                {b.status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        productBatches.map(b => {
+                          const isEditingThis = editingBatchId === b.id;
+                          return (
+                            <tr key={b.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/50">
+                              <td className="p-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{b.batchNo}</td>
+                              <td className="p-3.5 font-medium">{b.edition || 'Standard Edition'}</td>
+                              <td className="p-3.5 font-mono text-slate-500">{b.receivedDate}</td>
+                              <td className="p-3.5 font-mono">
+                                {isEditingThis ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      value={batchEditCost}
+                                      onChange={e => setBatchEditCost(e.target.value)}
+                                      className="w-20 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono text-xs"
+                                      aria-label="Batch Cost Price"
+                                    />
+                                    <span>/</span>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      value={batchEditSell}
+                                      onChange={e => setBatchEditSell(e.target.value)}
+                                      className="w-20 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-600 font-mono font-bold text-xs"
+                                      aria-label="Batch Selling Price"
+                                    />
+                                  </div>
+                                ) : (
+                                  <>₹{b.costPrice} / ₹{b.sellingPrice}</>
+                                )}
+                              </td>
+                              <td className="p-3.5 font-bold">{b.remainingQuantity} / {b.totalQuantity}</td>
+                              <td className="p-3.5">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-600">
+                                  {b.status}
+                                </span>
+                              </td>
+                              <td className="p-3.5 text-right">
+                                {isEditingThis ? (
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isSavingBatch}
+                                      onClick={() => handleSaveBatchInline(b.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {isSavingBatch ? '...' : 'Save'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingBatch}
+                                      onClick={() => setEditingBatchId(null)}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBatchId(b.id);
+                                      setBatchEditCost(String(b.costPrice ?? 0));
+                                      setBatchEditSell(String(b.sellingPrice ?? 0));
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Edit Price
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
                         <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400 font-mono">
-                            Default Batch <span className="font-bold text-slate-700 dark:text-slate-300">{product.batchNo}</span> (Stock Balance: {product.stock} units)
+                          <td colSpan={7} className="p-6 text-center text-slate-400 font-mono">
+                            Default Batch <span className="font-bold text-slate-700 dark:text-slate-300">{effectiveBatchNo}</span> (Stock Balance: {product.stock} units)
                           </td>
                         </tr>
                       )}
@@ -321,8 +420,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       </div>
                       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-800">
                         <div className="text-xs font-mono font-bold text-slate-400 uppercase">Cost Price</div>
-                        <div className="text-3xl font-black text-slate-900 dark:text-white mt-2">₹{product.cost.toFixed(2)}</div>
-                        <div className="text-[11px] text-slate-500 mt-1">Base acquisition cost</div>
+                        <div className="text-3xl font-black text-slate-900 dark:text-white mt-2">₹{effectiveCost.toFixed(2)}</div>
+                        <div className="text-[11px] text-slate-500 mt-1">Active batch acquisition cost</div>
                       </div>
                       <div className="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
                         <div className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 uppercase">Gross Profit Margin</div>

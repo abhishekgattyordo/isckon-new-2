@@ -43,7 +43,11 @@ import {
   calculateZoneStats,
   calculateOverallOccupancy,
   findZoneForReference,
-  getProductStockInZone
+  getProductStockInZone,
+  getEffectiveProductPrice,
+  getEffectiveBatchNo,
+  getActiveBatch,
+  getMultiBatchInfo
 } from '../../lib/warehouseUtils';
 import { isBranchAdmin } from '../../lib/authUtils';
 import { BulkProductImportModal } from '../products/BulkProductImportModal';
@@ -147,8 +151,15 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
 
   const quarantineCount = zoneProducts.filter(p => p.status === 'out_of_stock' || (p.warehouseZone && p.warehouseZone.toLowerCase().includes('quarantine'))).length;
   
-  const totalInventoryCostBasis = zoneProducts.reduce((acc, p) => acc + (Number(p.cost || 0) * getProdQtyInScope(p)), 0);
-  const totalInventoryRetailValue = zoneProducts.reduce((acc, p) => acc + (Number(p.price || 0) * getProdQtyInScope(p)), 0);
+  const totalInventoryCostBasis = zoneProducts.reduce((acc, p) => {
+    const activeBatch = getActiveBatch(p.sku, batches);
+    const unitCost = activeBatch ? activeBatch.costPrice : Number(p.cost || 0);
+    return acc + (unitCost * getProdQtyInScope(p));
+  }, 0);
+  const totalInventoryRetailValue = zoneProducts.reduce((acc, p) => {
+    const unitPrice = getEffectiveProductPrice(p, batches);
+    return acc + (unitPrice * getProdQtyInScope(p));
+  }, 0);
   const totalUnitsInStock = zoneProducts.reduce((acc, p) => acc + getProdQtyInScope(p), 0);
 
   // Filter products by search query and status
@@ -732,7 +743,12 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                 ) : (
                   filteredZoneProducts.map(prod => {
                     const isLow = prod.status !== 'in_stock';
-                    const batchTag = prod.batchNo || 'BATCH-STD-01';
+                    const activeBatch = getActiveBatch(prod.sku, batches);
+                    const batchInfo = getMultiBatchInfo(prod.sku, batches);
+                    const effectivePrice = getEffectiveProductPrice(prod, batches);
+                    const effectiveCost = activeBatch ? activeBatch.costPrice : (prod.cost || 0);
+                    const batchTag = getEffectiveBatchNo(prod, batches) || prod.batchNo || 'BATCH-STD-01';
+                    const scopeQty = getProdQtyInScope(prod);
 
                     return (
                       <div
@@ -778,34 +794,41 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono">
                                 BATCH TAG
                               </span>
-                              <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-mono font-bold text-xs">
-                                {batchTag}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-mono font-bold text-xs">
+                                  {batchTag}
+                                </span>
+                                {batchInfo.count > 1 && batchInfo.nextBatch && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[10px]">
+                                    Next: ₹{batchInfo.nextBatch.sellingPrice}
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] font-mono">
                               <div>
                                 <span className="text-slate-400 block text-[10px]">{selectedZoneId === 'all' ? 'CURRENT STOCK' : 'ZONE STOCK'}</span>
                                 <strong className="text-xs font-bold text-slate-900 dark:text-white">
-                                  {getProdQtyInScope(prod)} Units
+                                  {scopeQty} Units
                                 </strong>
                               </div>
                               <div>
                                 <span className="text-slate-400 block text-[10px]">RETAIL PRICE</span>
                                 <strong className="text-xs font-bold text-slate-900 dark:text-white">
-                                  ₹{prod.price}
+                                  ₹{effectivePrice}
                                 </strong>
                               </div>
                               <div>
                                 <span className="text-slate-400 block text-[10px]">UNIT COST</span>
                                 <span className="text-slate-600 dark:text-slate-400 font-semibold">
-                                  ₹{prod.cost}
+                                  ₹{effectiveCost}
                                 </span>
                               </div>
                               <div>
                                 <span className="text-slate-400 block text-[10px]">BATCH VALUE</span>
                                 <span className="text-slate-800 dark:text-slate-200 font-bold">
-                                  ₹{((prod.price || 0) * getProdQtyInScope(prod)).toLocaleString()}
+                                  ₹{(effectivePrice * scopeQty).toLocaleString()}
                                 </span>
                               </div>
                             </div>
@@ -882,7 +905,15 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                           </td>
                         </tr>
                       ) : (
-                        filteredZoneProducts.map(prod => (
+                        filteredZoneProducts.map(prod => {
+                          const activeBatch = getActiveBatch(prod.sku, batches);
+                          const batchInfo = getMultiBatchInfo(prod.sku, batches);
+                          const effectivePrice = getEffectiveProductPrice(prod, batches);
+                          const effectiveCost = activeBatch ? activeBatch.costPrice : (prod.cost || 0);
+                          const effectiveBatchTag = getEffectiveBatchNo(prod, batches) || prod.batchNo || 'BATCH-STD-01';
+                          const scopeQty = getProdQtyInScope(prod);
+
+                          return (
                           <tr
                             key={prod.id}
                             onClick={() => setSelectedProductForDetail(prod)}
@@ -905,9 +936,16 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               </div>
                             </td>
                             <td className="p-3.5 font-mono">
-                              <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold border border-amber-200 dark:border-amber-800 text-[11px]">
-                                {prod.batchNo || 'BATCH-STD-01'}
-                              </span>
+                              <div className="flex flex-col items-start gap-1">
+                                <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold border border-amber-200 dark:border-amber-800 text-[11px]">
+                                  {effectiveBatchTag}
+                                </span>
+                                {batchInfo.count > 1 && batchInfo.nextBatch && (
+                                  <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                    Next ({batchInfo.nextBatch.batchNo}): ₹{batchInfo.nextBatch.sellingPrice}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="p-3.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
                               {selectedZoneId !== 'all'
@@ -915,16 +953,16 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                                 : (findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code || prod.warehouseZone || activeZone?.code)}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-                              {getProdQtyInScope(prod)} Units
+                              {scopeQty} Units
                             </td>
                             <td className="p-3.5 text-right font-mono text-slate-600 dark:text-slate-400">
-                              ₹{prod.cost}
+                              ₹{effectiveCost}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-                              ₹{prod.price}
+                              ₹{effectivePrice}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-purple-600 dark:text-purple-400">
-                              ₹{((prod.price || 0) * getProdQtyInScope(prod)).toLocaleString()}
+                              ₹{(effectivePrice * scopeQty).toLocaleString()}
                             </td>
                             <td className="p-3.5">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
@@ -975,7 +1013,8 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                               </div>
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

@@ -7,6 +7,9 @@ export interface ShipmentItemRow {
   id: string;
   sku: string;
   description: string;
+  category?: string;
+  unit?: string;
+  isCatalogMatched?: boolean;
   quantity: number | '';
   unitCost: number | '';
   sellingPrice: number | '';
@@ -19,6 +22,8 @@ export interface SkuProductInfo {
   sku: string;
   name?: string;
   description?: string;
+  category?: string;
+  unit?: string;
   cost?: number;
   unitCost?: number;
   price?: number;
@@ -30,6 +35,12 @@ export interface SkuProductInfo {
 export interface DynamicShipmentItemsTableProps {
   /** Real product catalog passed from parent or fetched from an API */
   availableProducts?: SkuProductInfo[];
+  /** Master categories for newly created SKUs */
+  categories?: { id: string; name: string }[];
+  /** Active branch ID for branch-scoped lookup */
+  branchId?: string;
+  /** Optional auth header builder for protected catalog lookup requests */
+  getAuthHeaders?: (extra?: Record<string, string>) => Record<string, string>;
   /** Optional lookup handler when a SKU is selected */
   onSkuLookup?: (sku: string) => Promise<SkuProductInfo | null> | SkuProductInfo | null;
   /** Initial row list (defaults to 1 empty row ready for input) */
@@ -70,6 +81,8 @@ interface SkuSearchLookupProps {
   value: string;
   disabled?: boolean;
   availableProducts: SkuProductInfo[];
+  branchId?: string;
+  getAuthHeaders?: (extra?: Record<string, string>) => Record<string, string>;
   existingSkus?: Set<string>;
   onSelect: (sku: string) => void;
   onOpenChange?: (isOpen: boolean) => void;
@@ -80,6 +93,8 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
   value,
   disabled = false,
   availableProducts = [],
+  branchId,
+  getAuthHeaders,
   existingSkus,
   onSelect,
   onOpenChange,
@@ -92,6 +107,7 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const suppressBlurRef = useRef(false);
 
   const setDropdownOpen = useCallback(
     (open: boolean) => {
@@ -123,7 +139,14 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
       setIsLoading(true);
       try {
         const qParam = searchTerm.trim() ? `&search=${encodeURIComponent(searchTerm.trim())}` : '';
-        const res = await fetch(`/api/products?limit=5${qParam}`).then(r => r.json());
+        const bParam = branchId ? `&branchId=${encodeURIComponent(branchId)}` : '';
+        const headers = getAuthHeaders
+          ? getAuthHeaders(branchId ? { 'x-branch-id': branchId } : undefined)
+          : undefined;
+        const res = await fetch(`/api/products?limit=5${qParam}${bParam}`, {
+          headers,
+          cache: 'no-store',
+        }).then(r => r.json());
         if (res.success && Array.isArray(res.products)) {
           setFetchedProducts(res.products.slice(0, 5));
         } else {
@@ -149,7 +172,7 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [searchTerm, isOpen, availableProducts]);
+  }, [searchTerm, isOpen, availableProducts, branchId, getAuthHeaders]);
 
   const filteredProducts = fetchedProducts;
 
@@ -217,6 +240,17 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
             setSearchTerm(value || '');
             setDropdownOpen(true);
           }}
+          onBlur={() => {
+            if (suppressBlurRef.current) {
+              suppressBlurRef.current = false;
+              return;
+            }
+            const trimmed = searchTerm.trim();
+            if (isOpen && trimmed && trimmed !== value) {
+              onSelect(trimmed);
+            }
+            setDropdownOpen(false);
+          }}
           onChange={e => {
             setSearchTerm(e.target.value);
             if (!isOpen) setDropdownOpen(true);
@@ -228,6 +262,10 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
         {value && !disabled ? (
           <button
             type="button"
+            onMouseDown={e => {
+              e.preventDefault();
+              suppressBlurRef.current = true;
+            }}
             onClick={e => {
               e.stopPropagation();
               onSelect('');
@@ -267,7 +305,11 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
                 return (
                   <div
                     key={p.sku}
-                    onClick={() => handleSelectProduct(p.sku)}
+                    onMouseDown={e => {
+                      e.preventDefault();
+                      suppressBlurRef.current = true;
+                      handleSelectProduct(p.sku);
+                    }}
                     onMouseEnter={() => setHighlightedIndex(idx)}
                     className={`p-3 rounded-xl cursor-pointer transition-colors flex items-center justify-between gap-3 text-xs ${
                       isHighlighted
@@ -319,7 +361,11 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
                 {searchTerm.trim() && (
                   <button
                     type="button"
-                    onClick={() => handleSelectProduct(searchTerm.trim())}
+                    onMouseDown={e => {
+                      e.preventDefault();
+                      suppressBlurRef.current = true;
+                      handleSelectProduct(searchTerm.trim());
+                    }}
                     className="mt-2 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer block mx-auto"
                   >
                     + Select custom SKU "{searchTerm.trim()}"
@@ -336,6 +382,9 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
 
 export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps> = ({
   availableProducts = [],
+  categories = [],
+  branchId,
+  getAuthHeaders,
   onSkuLookup,
   initialRows,
   onChange,
@@ -417,6 +466,9 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
                 ...row,
                 sku: '',
                 description: '',
+                category: undefined,
+                unit: undefined,
+                isCatalogMatched: false,
                 unitCost: '',
                 sellingPrice: '',
                 batchNo: '',
@@ -445,6 +497,7 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
         matchedProd = availableProducts.find(p => p.sku.toUpperCase() === normSku);
       }
 
+      const isCatalogMatched = Boolean(matchedProd);
       const desc = matchedProd?.description || matchedProd?.name || '';
       const cost = matchedProd?.unitCost ?? matchedProd?.cost ?? '';
       const price = matchedProd?.sellingPrice ?? matchedProd?.price ?? '';
@@ -496,15 +549,24 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
       setRows(prev =>
         prev.map(row => {
           if (row.id === rowId) {
-            const total = calculateRowTotal(row.quantity, cost, validTax);
+            const nextDesc = isCatalogMatched ? desc : (!row.isCatalogMatched ? row.description : '');
+            const nextCategory = matchedProd?.category || (!row.isCatalogMatched ? row.category : undefined) || 'General Merchandise';
+            const nextUnit = matchedProd?.unit || (!row.isCatalogMatched ? row.unit : undefined) || 'pcs';
+            const nextCost = isCatalogMatched ? cost : (!row.isCatalogMatched ? row.unitCost : '');
+            const nextPrice = isCatalogMatched ? price : (!row.isCatalogMatched ? row.sellingPrice : '');
+            const nextTax = isCatalogMatched ? validTax : (!row.isCatalogMatched ? row.taxRate : 0);
+            const total = calculateRowTotal(row.quantity, nextCost, nextTax);
             return {
               ...row,
-              sku: selectedSku,
-              description: desc,
-              unitCost: cost,
-              sellingPrice: price,
-              batchNo: batch || row.batchNo,
-              taxRate: validTax,
+              sku: selectedSku.trim(),
+              description: nextDesc,
+              category: nextCategory,
+              unit: nextUnit,
+              isCatalogMatched,
+              unitCost: nextCost,
+              sellingPrice: nextPrice,
+              batchNo: row.batchNo || batch,
+              taxRate: nextTax,
               total
             };
           }
@@ -623,6 +685,8 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
                       value={row.sku}
                       disabled={readOnly}
                       availableProducts={availableProducts}
+                      branchId={branchId}
+                      getAuthHeaders={getAuthHeaders}
                       existingSkus={existingSkus}
                       onSelect={sku => handleSkuSelect(row.id, sku)}
                       onOpenChange={open => setActiveDropdownRowId(open ? row.id : null)}
@@ -631,16 +695,46 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
                   </div>
 
                   {/* 2. Product Description / Title (22%) */}
-                  <div>
+                  <div className="space-y-1">
                     <input
                       type="text"
-                      readOnly
-                      tabIndex={-1}
-                      placeholder="Auto-filled description"
+                      readOnly={readOnly || Boolean(row.isCatalogMatched && row.description)}
+                      placeholder={row.sku && !row.isCatalogMatched ? 'Enter product title *' : 'Product title / description'}
                       value={row.description}
-                      className="w-full h-10.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 text-xs sm:text-sm focus:outline-none cursor-default truncate font-medium"
+                      onChange={e => handleRowChange(row.id, 'description', e.target.value)}
+                      className={`w-full h-10.5 px-3.5 rounded-xl border text-xs sm:text-sm font-medium transition-all ${
+                        readOnly || Boolean(row.isCatalogMatched && row.description)
+                          ? 'border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300 focus:outline-none cursor-default truncate'
+                          : 'border-amber-300 dark:border-amber-700/70 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-transparent'
+                      }`}
                       title={row.description}
                     />
+                    {!readOnly && row.sku && !row.isCatalogMatched && (
+                      <div className="flex items-center gap-1.5 px-1">
+                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                          NEW SKU
+                        </span>
+                        <select
+                          value={row.category || 'General Merchandise'}
+                          onChange={e => handleRowChange(row.id, 'category', e.target.value)}
+                          className="w-full text-[10px] font-mono bg-transparent text-slate-600 dark:text-slate-300 focus:outline-none cursor-pointer truncate"
+                          title="Select Category for new product"
+                        >
+                          {categories.length > 0 ? (
+                            categories.map(c => (
+                              <option key={c.id} value={c.name} className="bg-white dark:bg-slate-900">
+                                {c.name}
+                              </option>
+                            ))
+                          ) : null}
+                          {!categories.some(c => c.name === (row.category || 'General Merchandise')) && (
+                            <option value={row.category || 'General Merchandise'} className="bg-white dark:bg-slate-900">
+                              {row.category || 'General Merchandise'}
+                            </option>
+                          )}
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   {/* 3. Qty (8%) */}

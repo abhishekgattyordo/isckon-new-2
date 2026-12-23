@@ -3,8 +3,11 @@ import { MaterialInwardNote } from '../../types';
 import { generateEan13Barcode } from '../barcodeUtils';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
+import { ensureProductSchema } from './productService';
 import { mapPrismaZone } from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
+
+const TX_OPTS = { maxWait: 10000, timeout: 30000 };
 
 function mapInwardNote(n: any): MaterialInwardNote {
   return {
@@ -25,6 +28,7 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
     if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
         { branchId },
+        { branchId: 'all-branches' },
         { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
         { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
       ];
@@ -65,7 +69,9 @@ async function resolveCanonicalWarehouseInTx(
   warehouseRef?: string | null,
   branchId?: string | null
 ): Promise<{ code: string; branchId?: string; branchName?: string }> {
-  const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+  const dbZones = await tx.warehouseZone.findMany({
+    orderBy: { code: 'asc' },
+  });
   const allZones = dbZones.map(mapPrismaZone);
   const resolved = findZoneForReference(warehouseRef, allZones, branchId);
   return {
@@ -75,10 +81,52 @@ async function resolveCanonicalWarehouseInTx(
   };
 }
 
+async function resolveEffectiveBranchInTx(
+  tx: any,
+  rawBranchId?: string | null,
+  rawBranchName?: string | null,
+  zoneBranchId?: string | null,
+  zoneBranchName?: string | null
+): Promise<{ branchId: string; branchName: string }> {
+  const explicitId = !isGlobalBranchFilter(rawBranchId) ? (rawBranchId || '').trim() : '';
+  const zoneId = !isGlobalBranchFilter(zoneBranchId) ? (zoneBranchId || '').trim() : '';
+  const candidateId = explicitId || zoneId;
+
+  if (candidateId) {
+    const dbBranch = await tx.branch.findUnique({
+      where: { id: candidateId },
+      select: { id: true, name: true },
+    });
+    if (dbBranch) {
+      return { branchId: dbBranch.id, branchName: dbBranch.name };
+    }
+    return {
+      branchId: candidateId,
+      branchName: (rawBranchName || zoneBranchName || '').trim() || candidateId,
+    };
+  }
+
+  const firstActiveBranch = await tx.branch.findFirst({
+    where: { status: 'active' },
+    orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+    select: { id: true, name: true },
+  });
+  if (firstActiveBranch) {
+    return { branchId: firstActiveBranch.id, branchName: firstActiveBranch.name };
+  }
+
+  return {
+    branchId: '',
+    branchName: (rawBranchName || zoneBranchName || '').trim(),
+  };
+}
+
 async function applyInwardStockSideEffects(
   tx: any,
   note: {
     grnNumber: string;
+    vendorName?: string | null;
+    receivedBy?: string | null;
     invoiceDate?: string | null;
     warehouse?: string | null;
     branchId?: string | null;
@@ -87,6 +135,9 @@ async function applyInwardStockSideEffects(
   items: Array<{
     sku: string;
     name?: string | null;
+    category?: string | null;
+    unit?: string | null;
+    taxRate?: number | null;
     quantity: number;
     unitCost?: number | null;
     sellingPrice?: number | null;
@@ -95,101 +146,190 @@ async function applyInwardStockSideEffects(
 ) {
   const zoneMeta = await resolveCanonicalWarehouseInTx(tx, note.warehouse, note.branchId);
   const canonicalZoneCode = zoneMeta.code;
-  const resolvedBranchId = !isGlobalBranchFilter(note.branchId)
-    ? note.branchId!
-    : zoneMeta.branchId || 'branch-mayapur-hq';
-  const resolvedBranchName = (!isGlobalBranchFilter(note.branchId) && note.branchName)
-    ? note.branchName
-    : zoneMeta.branchName || 'Mayapur HQ Central';
+  const { branchId: resolvedBranchId, branchName: resolvedBranchName } = await resolveEffectiveBranchInTx(
+    tx,
+    note.branchId,
+    note.branchName,
+    zoneMeta.branchId,
+    zoneMeta.branchName
+  );
 
-  for (const item of items) {
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const cleanSku = (item.sku || '').trim();
+    const qty = Number(item.quantity);
+    if (!cleanSku || qty <= 0) continue;
+
+    const batchNoVal =
+      (item.batchNo || '').trim() ||
+      `BAT-${note.invoiceDate ? note.invoiceDate.slice(0, 4) : new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
+    const unitCostVal = Number(item.unitCost) || 0;
+    const sellingPriceVal =
+      item.sellingPrice != null && Number(item.sellingPrice) > 0
+        ? Number(item.sellingPrice)
+        : Number((unitCostVal * 1.5).toFixed(2));
     const barcodeVal = generateEan13Barcode(
       '890',
-      `${item.sku}-${item.batchNo || 'BAT'}-${note.grnNumber}-${Math.floor(Number(item.unitCost) || 100)}`
+      `${cleanSku}-${batchNoVal}-${note.grnNumber}-${Math.floor(unitCostVal || 100)}`
     );
-    const prod = await tx.product.findUnique({ where: { sku: item.sku } });
+    const productTitle = (item.name || '').trim() || cleanSku;
+    const productCategory = (item.category || '').trim() || 'General Merchandise';
+    const productUnit = (item.unit || '').trim() || 'PCS';
+    const taxRateVal = item.taxRate !== undefined && item.taxRate !== null ? Number(item.taxRate) : 5;
+
+    // Case-insensitive lookup (including soft-deleted records so SKU uniqueness is preserved cleanly)
+    const prod = await tx.product.findFirst({
+      where: { sku: { equals: cleanSku, mode: 'insensitive' } },
+      orderBy: [{ isDeleted: 'asc' }, { lastUpdated: 'desc' }],
+    });
+
+    let effectiveProdSku = cleanSku;
+    let effectiveProdName = productTitle;
+    let effectiveProdBranchId = resolvedBranchId || null;
+    let effectiveProdBranchName = resolvedBranchName || null;
+    let effectiveBarcode = barcodeVal;
 
     if (prod) {
-      const newStock = prod.stock + Number(item.quantity);
-      const productUpdates: any = {
-        stock: newStock,
-        cost: item.unitCost != null ? Number(item.unitCost) : prod.cost,
-        batchNo: prod.batchNo || item.batchNo,
-        status: newStock > (prod.minStock || 5) ? 'in_stock' : 'low_stock',
-        lastUpdated: new Date(),
-      };
-      if (prod.stock <= 0 || !prod.warehouseZone || prod.warehouseZone.trim() === '') {
-        productUpdates.warehouseZone = canonicalZoneCode;
+      effectiveProdSku = prod.sku;
+      effectiveProdName = prod.isDeleted && item.name?.trim() ? productTitle : (prod.name || productTitle);
+
+      if (prod.isDeleted) {
+        // Reactivate soft-deleted SKU cleanly instead of hitting unique constraint error
+        await tx.recycleBin.deleteMany({
+          where: { entityType: 'product', entityId: prod.id },
+        });
+        await tx.product.update({
+          where: { id: prod.id },
+          data: {
+            name: effectiveProdName,
+            category: item.category?.trim() || prod.category || productCategory,
+            unit: item.unit?.trim() || prod.unit || productUnit,
+            stock: qty,
+            cost: unitCostVal > 0 ? unitCostVal : prod.cost,
+            price: sellingPriceVal > 0 ? sellingPriceVal : prod.price,
+            taxRate: item.taxRate !== undefined && item.taxRate !== null ? taxRateVal : prod.taxRate,
+            warehouseZone: canonicalZoneCode,
+            batchNo: batchNoVal,
+            barcode: (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) ? barcodeVal : prod.barcode,
+            supplier: note.vendorName || prod.supplier || '',
+            branchId: resolvedBranchId || prod.branchId || null,
+            branchName: resolvedBranchName || prod.branchName || null,
+            status: qty > (prod.minStock || 5) ? 'in_stock' : 'low_stock',
+            isDeleted: false,
+            deletedAt: null,
+            deletedBy: null,
+            lastUpdated: new Date(),
+          },
+        });
+        effectiveBarcode = (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) ? barcodeVal : prod.barcode;
+      } else {
+        const newStock = Math.max(0, prod.stock) + qty;
+        const productUpdates: any = {
+          stock: newStock,
+          cost: unitCostVal > 0 ? unitCostVal : prod.cost,
+          price: item.sellingPrice != null && Number(item.sellingPrice) > 0 ? Number(item.sellingPrice) : prod.price,
+          batchNo: prod.batchNo || batchNoVal,
+          status: newStock === 0 ? 'out_of_stock' : newStock > (prod.minStock || 5) ? 'in_stock' : 'low_stock',
+          lastUpdated: new Date(),
+        };
+        if (prod.stock <= 0 || !prod.warehouseZone || prod.warehouseZone.trim() === '') {
+          productUpdates.warehouseZone = canonicalZoneCode;
+        }
+        if (!prod.branchId && resolvedBranchId) {
+          productUpdates.branchId = resolvedBranchId;
+          productUpdates.branchName = resolvedBranchName;
+        }
+        if (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) {
+          productUpdates.barcode = barcodeVal;
+        } else {
+          effectiveBarcode = prod.barcode;
+        }
+        if (item.taxRate !== undefined && item.taxRate !== null) {
+          productUpdates.taxRate = taxRateVal;
+        }
+        await tx.product.update({
+          where: { id: prod.id },
+          data: productUpdates,
+        });
+        effectiveProdBranchId = productUpdates.branchId || prod.branchId || resolvedBranchId || null;
+        effectiveProdBranchName = productUpdates.branchName || prod.branchName || resolvedBranchName || null;
       }
-      if (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) {
-        productUpdates.barcode = barcodeVal;
-      }
-      await tx.product.update({
-        where: { sku: item.sku },
-        data: productUpdates,
-      });
     } else {
       await tx.product.create({
         data: {
-          id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          sku: item.sku,
-          name: item.name || 'General Inventory Item',
-          category: 'General Merchandise',
-          price: item.sellingPrice != null ? Number(item.sellingPrice) : (Number(item.unitCost || 0) * 1.5),
-          cost: Number(item.unitCost) || 0,
-          stock: Number(item.quantity),
+          id: `prod-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+          sku: cleanSku,
+          name: productTitle,
+          category: productCategory,
+          unit: productUnit,
+          price: sellingPriceVal,
+          cost: unitCostVal,
+          taxRate: taxRateVal,
+          stock: qty,
           minStock: 5,
           warehouseZone: canonicalZoneCode,
-          batchNo: item.batchNo || '',
+          batchNo: batchNoVal,
           barcode: barcodeVal,
-          status: Number(item.quantity) > 5 ? 'in_stock' : 'low_stock',
+          supplier: note.vendorName || '',
+          status: qty > 5 ? 'in_stock' : 'low_stock',
           tags: [],
-          branchId: resolvedBranchId,
-          branchName: resolvedBranchName,
+          branchId: resolvedBranchId || null,
+          branchName: resolvedBranchName || null,
           isDeleted: false,
         },
       });
     }
 
-    await tx.barcodeRecord.create({
-      data: {
-        id: `bar-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        sku: item.sku,
-        productName: item.name || 'General Inventory Item',
-        barcodeValue: barcodeVal,
-        batchNo: item.batchNo || null,
-        format: 'code128',
-        template: 'retail_tag_1x2',
-        generatedAt: new Date().toISOString(),
-        printCount: Number(item.quantity) || 1,
-        purchaseCost: Number(item.unitCost) || null,
-        sellingPrice: item.sellingPrice != null ? Number(item.sellingPrice) : null,
-      },
-    });
-
-    const batchNoVal =
-      item.batchNo ||
-      `BAT-${note.invoiceDate ? note.invoiceDate.slice(0, 4) : new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-    const sellingPriceVal =
-      item.sellingPrice != null && Number(item.sellingPrice) > 0
-        ? Number(item.sellingPrice)
-        : (Number(item.unitCost || 0) * 1.5);
-
+    const batchId = `bat-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 8)}`;
     await tx.inventoryBatch.create({
       data: {
-        id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-        sku: item.sku,
+        id: batchId,
+        sku: effectiveProdSku,
         batchNo: batchNoVal,
         receivedDate: note.invoiceDate || new Date().toISOString().slice(0, 10),
-        costPrice: Number(item.unitCost) || 0,
+        costPrice: unitCostVal,
         sellingPrice: sellingPriceVal,
-        totalQuantity: Number(item.quantity),
-        remainingQuantity: Number(item.quantity),
+        totalQuantity: qty,
+        remainingQuantity: qty,
         warehouseZone: canonicalZoneCode,
         status: 'in_stock',
         grnNumber: note.grnNumber,
-        branchId: prod?.branchId || resolvedBranchId,
-        branchName: prod?.branchName || resolvedBranchName,
+        branchId: effectiveProdBranchId,
+        branchName: effectiveProdBranchName,
+      },
+    });
+
+    await tx.barcodeRecord.create({
+      data: {
+        id: `bar-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+        sku: effectiveProdSku,
+        productName: effectiveProdName,
+        barcodeValue: effectiveBarcode,
+        batchNo: batchNoVal,
+        batchId,
+        format: 'code128',
+        template: 'retail_tag_1x2',
+        generatedAt: new Date().toISOString(),
+        printCount: qty || 1,
+        purchaseCost: unitCostVal || null,
+        sellingPrice: sellingPriceVal || null,
+      },
+    });
+
+    await tx.stockMovement.create({
+      data: {
+        id: `mov-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+        type: 'inward_grn',
+        sku: effectiveProdSku,
+        productName: effectiveProdName,
+        qtyDelta: qty,
+        toZone: canonicalZoneCode,
+        branchId: effectiveProdBranchId,
+        branchName: effectiveProdBranchName,
+        timestamp: new Date().toISOString(),
+        operator: note.receivedBy || 'Store Staff',
+        referenceNo: note.grnNumber,
+        batchNo: batchNoVal,
       },
     });
   }
@@ -230,22 +370,29 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
 
   const consolidatedMap = new Map<string, typeof noteData.items[0]>();
   for (const item of (noteData.items || [])) {
-    const key = (item.sku || '').trim().toUpperCase();
+    const cleanSku = (item.sku || '').trim();
+    const key = cleanSku.toUpperCase();
     if (!key) continue;
+    const itemTotal =
+      item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total))
+        ? Number(item.total)
+        : Number(item.quantity || 0) * Number(item.unitCost || 0);
     if (consolidatedMap.has(key)) {
       const ex = consolidatedMap.get(key)!;
       ex.quantity = Number(ex.quantity) + Number(item.quantity);
-      ex.total = Number(ex.total) + Number(item.total);
+      ex.total = (Number(ex.total) || 0) + itemTotal;
       if (item.unitCost) ex.unitCost = item.unitCost;
       if (item.sellingPrice) ex.sellingPrice = item.sellingPrice;
       if (item.batchNo) ex.batchNo = item.batchNo;
+      if (item.name && !ex.name) ex.name = item.name;
+      if (item.category && !ex.category) ex.category = item.category;
     } else {
-      consolidatedMap.set(key, { ...item });
+      consolidatedMap.set(key, { ...item, sku: cleanSku, total: itemTotal });
     }
   }
   const cleanItems = Array.from(consolidatedMap.values());
 
-  const newNoteId = `min-${Date.now()}`;
+  const newNoteId = (noteData as any).id || `min-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const vendorName = noteData.vendorName?.trim() || (isDraft ? 'Draft Supplier' : '');
   const poNumber = noteData.poNumber?.trim() || (isDraft ? `DRAFT-PO-${Date.now().toString().slice(-4)}` : '');
   const warehouse = noteData.warehouse || 'Zone A — Main Retail Floor';
@@ -255,15 +402,29 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
 
   try {
     const db = requireDatabase();
+    await ensureProductSchema();
     await ensureBatchSchema(db);
+    await ensureRecycleBinSchema(db);
+
     const dbNote = await db.$transaction(async tx => {
+      const duplicateGrn = await tx.materialInwardNote.findFirst({
+        where: { grnNumber: noteData.grnNumber, isDeleted: false },
+        select: { id: true },
+      });
+      if (duplicateGrn) {
+        const err: any = new Error(`GRN "${noteData.grnNumber}" has already been recorded.`);
+        err.status = 409;
+        throw err;
+      }
+
       const zoneMeta = await resolveCanonicalWarehouseInTx(tx, warehouse, noteData.branchId);
-      const effectiveBranchId = !isGlobalBranchFilter(noteData.branchId)
-        ? noteData.branchId
-        : zoneMeta.branchId || 'branch-mayapur-hq';
-      const effectiveBranchName = (!isGlobalBranchFilter(noteData.branchId) && noteData.branchName)
-        ? noteData.branchName
-        : zoneMeta.branchName || 'Mayapur HQ Central';
+      const { branchId: effectiveBranchId, branchName: effectiveBranchName } = await resolveEffectiveBranchInTx(
+        tx,
+        noteData.branchId,
+        noteData.branchName,
+        zoneMeta.branchId,
+        zoneMeta.branchName
+      );
 
       const createdNote = await tx.materialInwardNote.create({
         data: {
@@ -274,24 +435,24 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
           invoiceDate,
           warehouse: zoneMeta.code,
           status,
-          totalValue: Number(totalValue),
+          totalValue: Number(totalValue) || 0,
           receivedBy: noteData.receivedBy || 'Store Staff',
           timestamp: noteData.timestamp || new Date().toISOString(),
           notes: noteData.notes,
           isDeleted: false,
-          branchId: effectiveBranchId,
-          branchName: effectiveBranchName,
+          branchId: effectiveBranchId || null,
+          branchName: effectiveBranchName || null,
           items: {
             create: cleanItems.map(item => ({
               sku: item.sku,
-              name: item.name,
+              name: item.name || item.sku,
               quantity: Number(item.quantity),
               unitCost: Number(item.unitCost) || 0,
               sellingPrice: item.sellingPrice != null ? Number(item.sellingPrice) : null,
               batchNo: item.batchNo,
               expiryDate: item.expiryDate || '2035-12-31',
               taxRate: Number(item.taxRate || 0),
-              total: Number(item.total),
+              total: Number(item.total) || 0,
             })),
           },
         },
@@ -299,11 +460,23 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
       });
 
       if (!isDraft) {
-        await applyInwardStockSideEffects(tx, createdNote, cleanItems);
+        await applyInwardStockSideEffects(
+          tx,
+          {
+            grnNumber: createdNote.grnNumber,
+            vendorName: createdNote.vendorName,
+            receivedBy: createdNote.receivedBy,
+            invoiceDate: createdNote.invoiceDate,
+            warehouse: createdNote.warehouse,
+            branchId: createdNote.branchId,
+            branchName: createdNote.branchName,
+          },
+          cleanItems
+        );
       }
 
       return createdNote;
-    });
+    }, TX_OPTS);
 
     return mapInwardNote(dbNote);
   } catch (error) {
@@ -317,7 +490,10 @@ export async function updateInwardNoteService(
 ): Promise<MaterialInwardNote | null> {
   try {
     const db = requireDatabase();
+    await ensureProductSchema();
     await ensureBatchSchema(db);
+    await ensureRecycleBinSchema(db);
+
     const dbNote = await db.$transaction(async tx => {
       const existing = await tx.materialInwardNote.findUnique({
         where: { id },
@@ -333,9 +509,14 @@ export async function updateInwardNoteService(
         canonicalWarehouse = zMeta.code;
       }
 
+      if (wasDraft && Array.isArray(updates.items)) {
+        await tx.materialInwardNoteItem.deleteMany({ where: { inwardNoteId: id } });
+      }
+
       const updated = await tx.materialInwardNote.update({
         where: { id },
         data: {
+          grnNumber: updates.grnNumber,
           vendorName: updates.vendorName,
           poNumber: updates.poNumber,
           warehouse: canonicalWarehouse,
@@ -343,6 +524,27 @@ export async function updateInwardNoteService(
           status: updates.status,
           totalValue: updates.totalValue !== undefined ? Number(updates.totalValue) : undefined,
           notes: updates.notes,
+          receivedBy: updates.receivedBy,
+          ...(wasDraft && Array.isArray(updates.items)
+            ? {
+                items: {
+                  create: updates.items.map(item => ({
+                    sku: (item.sku || '').trim(),
+                    name: (item.name || item.sku || '').trim(),
+                    quantity: Number(item.quantity),
+                    unitCost: Number(item.unitCost) || 0,
+                    sellingPrice: item.sellingPrice != null ? Number(item.sellingPrice) : null,
+                    batchNo: item.batchNo,
+                    expiryDate: item.expiryDate || '2035-12-31',
+                    taxRate: Number(item.taxRate || 0),
+                    total:
+                      item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total))
+                        ? Number(item.total)
+                        : Number(item.quantity || 0) * Number(item.unitCost || 0) || 0,
+                  })),
+                },
+              }
+            : {}),
         },
         include: { items: true },
       });
@@ -352,12 +554,24 @@ export async function updateInwardNoteService(
           ? updates.items
           : updated.items;
         if (itemsToApply.length > 0) {
-          await applyInwardStockSideEffects(tx, updated, itemsToApply);
+          await applyInwardStockSideEffects(
+            tx,
+            {
+              grnNumber: updated.grnNumber,
+              vendorName: updated.vendorName,
+              receivedBy: updates.receivedBy || updated.receivedBy,
+              invoiceDate: updated.invoiceDate,
+              warehouse: updated.warehouse,
+              branchId: updated.branchId,
+              branchName: updated.branchName,
+            },
+            itemsToApply
+          );
         }
       }
 
       return updated;
-    });
+    }, TX_OPTS);
 
     return dbNote ? mapInwardNote(dbNote) : null;
   } catch (error) {
@@ -401,7 +615,7 @@ export async function softDeleteInwardNoteService(id: string, deletedBy = 'Syste
         },
       });
       return true;
-    });
+    }, TX_OPTS);
   } catch (error) {
     handlePrismaError('softDeleteInwardNoteService', error);
   }
@@ -429,7 +643,7 @@ export async function restoreInwardNoteService(id: string): Promise<boolean> {
         where: { entityType: 'inward', entityId: id },
       });
       return true;
-    });
+    }, TX_OPTS);
   } catch (error) {
     handlePrismaError('restoreInwardNoteService', error);
   }
@@ -454,7 +668,7 @@ export async function permanentDeleteInwardNoteService(id: string): Promise<bool
         where: { entityType: 'inward', entityId: id },
       });
       return true;
-    });
+    }, TX_OPTS);
   } catch (error) {
     handlePrismaError('permanentDeleteInwardNoteService', error);
   }

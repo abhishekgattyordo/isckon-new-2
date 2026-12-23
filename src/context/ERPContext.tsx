@@ -73,7 +73,7 @@ interface ERPContextType {
   userAccessibleBranches: (targetUser?: UserProfile) => Branch[];
   products: Product[];
   addProduct: (product: Omit<Product, 'id'>) => void;
-  updateProduct: (id: string, updates: Partial<Product>) => void;
+  updateProduct: (id: string, updates: Partial<Product> & { syncActiveBatchPrice?: boolean }) => void;
   deleteProduct: (id: string) => void;
   refreshProducts: () => Promise<Product[]>;
   categories: CategoryItem[];
@@ -92,6 +92,7 @@ interface ERPContextType {
   batches: InventoryBatch[];
   setBatches: React.Dispatch<React.SetStateAction<InventoryBatch[]>>;
   refreshBatches: () => Promise<InventoryBatch[]>;
+  updateBatchPricing: (batchId: string, updates: { sellingPrice?: number; costPrice?: number; edition?: string }) => Promise<InventoryBatch | null>;
   zones: WarehouseZone[];
   fetchNextZoneCode: () => Promise<string | null>;
   addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => Promise<WarehouseZone | null>;
@@ -158,6 +159,7 @@ interface ERPContextType {
   restoreItem: (type: RecycleItemType, id: string) => Promise<boolean>;
   permanentDeleteItem: (type: RecycleItemType, id: string) => Promise<boolean>;
   emptyRecycleBin: (type?: RecycleItemType) => Promise<boolean>;
+  getAuthHeaders: (extra?: Record<string, string>) => Record<string, string>;
   isInitialLoading: boolean;
 }
 
@@ -387,7 +389,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (branch.id === 'all-branches' || branch.id === 'all' || branch.code === 'GLOBAL' || branch.id === 'branch-all') {
       return true;
     }
-    if (item.branchId === branch.id || item.branchId === branch.code) return true;
+    if (item.branchId === branch.id || item.branchId === branch.code || item.branchId === 'all-branches') return true;
 
     const sku = (item.sku || '').toUpperCase();
     const bName = (item.branchName || '').toLowerCase();
@@ -408,7 +410,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (branch.id === 'branch-delhi-glory' || branch.code === 'DEL-GI-04') {
       return sku.startsWith('DEL-') || bName.includes('delhi') || zone.includes('delhi');
     }
-    if (branch.id === 'branch-mayapur-hq' || branch.isMain) {
+    if (branch.id === 'branch-mayapur-hq') {
       if (item.branchId && item.branchId !== 'branch-mayapur-hq' && item.branchId !== branch.code) return false;
       if (sku.startsWith('BLR-') || sku.startsWith('MGL-') || sku.startsWith('VRN-') || sku.startsWith('BOM-') || sku.startsWith('DEL-')) return false;
       return true;
@@ -453,7 +455,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [allEvents, currentBranch, isItemInActiveBranch, user, isUserAssignedToEvent]);
 
   const zones = React.useMemo(() => {
-    return allZones.filter(z => isItemInActiveBranch(z, currentBranch));
+    return allZones.filter(z => isItemInActiveBranch(z, currentBranch) || z.branchId === 'all-branches');
   }, [allZones, currentBranch, isItemInActiveBranch]);
 
   const movements = React.useMemo(() => {
@@ -646,7 +648,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchRecycleBin = async () => {
     try {
-      const res = await fetch('/api/recycle-bin', { cache: 'no-store' }).then(r => r.json());
+      const res = await fetch('/api/recycle-bin', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.items)) {
         setRecycleBinItems(res.items);
       }
@@ -964,21 +966,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
-        const [auditWrap, productsWrap, inwardWrap, ordersWrap, eventsWrap, usersWrap, recycleWrap, branchesWrap, barcodesWrap, batchesWrap, allocsWrap, suppliersWrap, zonesWrap, salesTagsWrap] = await Promise.all([
-          fetchJsonWithStatus(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus('/api/users', { headers: authOnlyHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus('/api/recycle-bin', { headers: authOnlyHeaders, cache: 'no-store' }),
+        // Batch initial loads into small waves to avoid overwhelming PostgreSQL session poolers
+        const [branchesWrap, usersWrap, salesTagsWrap, suppliersWrap, eventsWrap] = await Promise.all([
           fetchJsonWithStatus('/api/branches', { headers: authOnlyHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/barcodes${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus('/api/events/allocations', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/users', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/sales-tags', { headers: authOnlyHeaders, cache: 'no-store' }),
           fetchJsonWithStatus('/api/suppliers', { headers: authOnlyHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
-          fetchJsonWithStatus('/api/sales-tags', { headers: authOnlyHeaders, cache: 'no-store' })
+          fetchJsonWithStatus(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
         ]);
 
         if (fetchId !== activeFetchIdRef.current) {
@@ -986,7 +980,41 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         // Recover gracefully if localStorage had iskcon_erp_auth=true without a valid server session cookie/token
-        if (eventsWrap.status === 401 || allocsWrap.status === 401) {
+        if (eventsWrap.status === 401) {
+          sessionTokenRef.current = null;
+          setIsAuthenticated(false);
+          setUser(EMPTY_USER);
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem('iskcon_erp_auth');
+            localStorage.removeItem('iskcon_erp_user');
+          }
+          return;
+        }
+
+        const [zonesWrap, productsWrap, batchesWrap, barcodesWrap, inwardWrap] = await Promise.all([
+          fetchJsonWithStatus(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/barcodes${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+        ]);
+
+        if (fetchId !== activeFetchIdRef.current) {
+          return;
+        }
+
+        const [ordersWrap, allocsWrap, auditWrap, recycleWrap] = await Promise.all([
+          fetchJsonWithStatus(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/events/allocations', { headers: authOnlyHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus(`/api/audit${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }),
+          fetchJsonWithStatus('/api/recycle-bin', { headers: authOnlyHeaders, cache: 'no-store' }),
+        ]);
+
+        if (fetchId !== activeFetchIdRef.current) {
+          return;
+        }
+
+        if (allocsWrap.status === 401) {
           sessionTokenRef.current = null;
           setIsAuthenticated(false);
           setUser(EMPTY_USER);
@@ -1185,7 +1213,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await fetch('/api/audit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newLog),
       });
     } catch (e) {
@@ -1440,8 +1468,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       minStock: minStock,
       status: computedStatus,
       id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      branchId: prodData.branchId || currentBranch?.id || 'branch-mayapur-hq',
-      branchName: prodData.branchName || currentBranch?.name || 'Mayapur HQ Central',
+      branchId: prodData.branchId || currentBranch?.id || '',
+      branchName: prodData.branchName || currentBranch?.name || '',
       lastUpdated: new Date().toISOString(),
     };
     setAllProducts(prev => {
@@ -1482,17 +1510,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setBarcodes(prev => [newBarcodeRecord, ...prev.filter(b => b.barcodeValue !== autoBarcode)]);
 
-    // Persist barcode record to server
-    fetch('/api/barcodes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newBarcodeRecord)
-    }).catch(e => console.warn('Could not save barcode to server:', e));
-
     try {
       const res = await fetch('/api/products', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newProd)
       });
       const data = await res.json().catch(() => ({}));
@@ -1506,6 +1527,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (data.product) {
         setAllProducts(prev => prev.map(p => (p.sku || '').trim().toUpperCase() === normSku ? { ...p, ...data.product } : p));
       }
+      await Promise.all([refreshBatches(), refreshBarcodes()]);
     } catch (e: any) {
       setAllProducts(prev => prev.filter(p => p.id !== newProd.id));
       setBatches(prev => prev.filter(b => b.id !== newBatch.id));
@@ -1523,21 +1545,26 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     quickNotification('Product Catalog Updated', `Added SKU ${newProd.sku} (${newProd.name}) with barcode ${autoBarcode}.`, 'success');
   };
 
-  const updateProduct = (id: string, updates: Partial<Product>) => {
+  const updateProduct = (id: string, updates: Partial<Product> & { syncActiveBatchPrice?: boolean }) => {
+    const { syncActiveBatchPrice, ...cleanProductUpdates } = updates;
     setAllProducts(prev =>
       prev.map(p => {
         if (p.id === id) {
-          const updated = { ...p, ...updates, lastUpdated: new Date().toISOString() };
+          const updated = { ...p, ...cleanProductUpdates, lastUpdated: new Date().toISOString() };
           
           fetch('/api/products', {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ id, updates })
           })
             .then(async r => {
               const d = await r.json().catch(() => ({}));
               if (!r.ok || !d?.success) {
                 quickNotification('Product Update Failed', d?.error || 'Could not update product in PostgreSQL.', 'alert');
+                return;
+              }
+              if (updates.price !== undefined || updates.cost !== undefined || syncActiveBatchPrice) {
+                await Promise.all([refreshProducts(), refreshBatches(), refreshBarcodes()]);
               }
             })
             .catch(e => quickNotification('Product Update Failed', e?.message || 'Database error while updating product.', 'alert'));
@@ -1546,7 +1573,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'Updated Product Catalog',
             'products',
             p.sku,
-            `Updated properties for product "${p.name}". Fields modified: ${Object.keys(updates).join(', ')}.`
+            `Updated properties for product "${p.name}". Fields modified: ${Object.keys(cleanProductUpdates).join(', ')}.`
           );
           return updated;
         }
@@ -1561,7 +1588,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAllProducts(prev => prev.filter(p => p.id !== id));
     try {
       const res = await fetch(`/api/products?id=${id}&deletedBy=${encodeURIComponent(user.name || 'Store Staff')}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
@@ -1586,11 +1614,45 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     quickNotification('Product Moved to Recycle Bin', `SKU ${target.sku} moved to Recycle Bin. You can restore it anytime.`, 'warning');
   };
 
+  const refreshBarcodes = async () => {
+    try {
+      const bId = currentBranch?.id;
+      const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
+      const res = await fetch(`/api/barcodes${branchQuery}`, {
+        headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
+        cache: 'no-store',
+      }).then(r => r.json());
+      if (res.success && Array.isArray(res.barcodes)) {
+        setBarcodes(res.barcodes);
+      }
+    } catch (e) {
+      console.warn('Failed to refresh barcodes:', e);
+    }
+  };
+
+  const refreshAuditData = async () => {
+    try {
+      const bId = currentBranch?.id;
+      const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
+      const res = await fetch(`/api/audit${branchQuery}`, {
+        headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
+        cache: 'no-store',
+      }).then(r => r.json());
+      if (res.success) {
+        if (Array.isArray(res.logs)) setAuditLogs(res.logs);
+        if (Array.isArray(res.movements)) setAllMovements(res.movements);
+      }
+    } catch (e) {
+      console.warn('Failed to refresh audit/stock movements:', e);
+    }
+  };
+
   const addInwardNote = async (noteData: Omit<MaterialInwardNote, 'id'>) => {
-    // 1. Strictly deduplicate & consolidate line items by SKU before processing
+    // 1. Strictly deduplicate & consolidate line items by SKU before sending to PostgreSQL transaction
     const consolidatedMap = new Map<string, InwardItem>();
     (noteData.items || []).forEach(item => {
-      const key = (item.sku || '').trim().toUpperCase();
+      const cleanSku = (item.sku || '').trim();
+      const key = cleanSku.toUpperCase();
       if (!key) return;
       if (consolidatedMap.has(key)) {
         const ex = consolidatedMap.get(key)!;
@@ -1599,8 +1661,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (item.unitCost) ex.unitCost = item.unitCost;
         if (item.sellingPrice) ex.sellingPrice = item.sellingPrice;
         if (item.batchNo) ex.batchNo = item.batchNo;
+        if (item.name && !ex.name) ex.name = item.name;
+        if (item.category && !ex.category) ex.category = item.category;
       } else {
-        consolidatedMap.set(key, { ...item });
+        consolidatedMap.set(key, { ...item, sku: cleanSku });
       }
     });
     const consolidatedItems = Array.from(consolidatedMap.values());
@@ -1620,10 +1684,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setInwardNotes(prev => [newNote, ...prev]);
 
+    let savedNote: MaterialInwardNote = newNote;
     try {
       const response = await fetch('/api/inward', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newNote)
       });
       const resJson = await response.json().catch(() => ({}));
@@ -1632,10 +1697,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         quickNotification('Database Error', resJson?.error || 'Failed to save GRN to PostgreSQL.', 'alert');
         return;
       }
+      if (resJson.inwardNote) {
+        savedNote = resJson.inwardNote;
+        setInwardNotes(prev => prev.map(n => (n.id === newNote.id ? resJson.inwardNote : n)));
+      }
       if (isDraft) {
-        quickNotification('GRN Saved as Draft', `Draft ${newNote.grnNumber} saved. Inventory stock remains unchanged until finalized.`, 'info');
-      } else {
-        quickNotification('GRN Saved', 'Document successfully saved to PostgreSQL.', 'success');
+        quickNotification('GRN Saved as Draft', `Draft ${savedNote.grnNumber} saved. Inventory stock remains unchanged until finalized.`, 'info');
       }
     } catch (e: any) {
       setInwardNotes(prev => prev.filter(n => n.id !== newNote.id));
@@ -1648,183 +1715,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       logActivity(
         'Saved Material Inward Draft',
         'inward',
-        newNote.grnNumber,
-        `Draft GRN created by ${user.name} for vendor "${newNote.vendorName || 'Draft'}" with ${consolidatedItems.length} items.`
+        savedNote.grnNumber,
+        `Draft GRN created by ${user.name} for vendor "${savedNote.vendorName || 'Draft'}" with ${consolidatedItems.length} items.`
       );
       return;
     }
 
-    // 2. Adjust inventory stock levels for existing products or register new product in catalog (Completed GRNs only)
-    consolidatedItems.forEach(item => {
-      // Create a new inventory batch
-      const newBatch: InventoryBatch = {
-        id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-        sku: item.sku,
-        batchNo: item.batchNo || `BAT-${newNote.invoiceDate ? newNote.invoiceDate.slice(0, 4) : new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
-        receivedDate: newNote.invoiceDate || new Date().toISOString().slice(0, 10),
-        edition: item.sku.includes('2022') ? '2022 Edition' : item.sku.includes('2025') ? '2025 Edition' : item.sku.includes('DELUXE') ? 'Deluxe Edition' : 'Standard Edition',
-        costPrice: item.unitCost,
-        sellingPrice: item.sellingPrice && item.sellingPrice > 0 ? item.sellingPrice : (item.unitCost * 1.5),
-        totalQuantity: item.quantity,
-        remainingQuantity: item.quantity,
-        status: 'in_stock',
-        grnNumber: newNote.grnNumber
-      };
-      setBatches(prev => [newBatch, ...prev]);
-
-      // Generate a unique batch-bound barcode value (EAN-13 compliant 13-digit identifier)
-      const uniqueBarcodeVal = generateEan13Barcode('890', `${item.sku}-${newBatch.batchNo}-${newNote.grnNumber}-${Math.floor(item.unitCost)}`);
-
-      setProducts(prev => {
-        const exists = prev.some(p => (p.sku || '').trim().toUpperCase() === item.sku.trim().toUpperCase());
-        if (exists) {
-          return prev.map(p => {
-            if ((p.sku || '').trim().toUpperCase() === item.sku.trim().toUpperCase()) {
-              const newStock = p.stock + item.quantity;
-              const finalBarcode = (!p.barcode || p.barcode.trim() === '' || p.barcode === p.sku)
-                ? uniqueBarcodeVal
-                : p.barcode;
-
-              const newCost = item.unitCost > 0 ? item.unitCost : p.cost;
-
-              fetch('/api/products', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  id: p.id,
-                  updates: {
-                    barcode: finalBarcode,
-                    stock: newStock,
-                    cost: newCost,
-                    batchNo: item.batchNo || p.batchNo
-                  }
-                })
-              }).catch(() => {});
-
-              return {
-                ...p,
-                stock: newStock,
-                cost: item.unitCost > 0 ? item.unitCost : p.cost,
-                batchNo: p.batchNo || item.batchNo,
-                barcode: finalBarcode,
-                status: newStock <= p.minStock ? 'low_stock' : 'in_stock',
-                lastUpdated: new Date().toISOString()
-              };
-            }
-            return p;
-          });
-        } else {
-          // If product doesn't exist in active branch, add it cleanly with valid barcode
-          const newProductEntry: Product = {
-            id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            sku: item.sku,
-            name: item.name || 'Inwarded Product',
-            category: 'General Merchandise',
-            price: item.sellingPrice && item.sellingPrice > 0 ? item.sellingPrice : (item.unitCost * 1.5),
-            cost: item.unitCost,
-            stock: item.quantity,
-            minStock: 5,
-            warehouseZone: newNote.warehouse || 'Zone A — Main Retail Floor',
-            batchNo: item.batchNo || '',
-            barcode: uniqueBarcodeVal,
-            imageUrl: 'https://images.unsplash.com/photo-1582515073490-39981397c445?w=500&auto=format&fit=crop&q=60',
-            supplier: newNote.vendorName || 'General Supplier',
-            rating: 5,
-            status: item.quantity > 5 ? 'in_stock' : 'low_stock',
-            lastUpdated: new Date().toISOString(),
-            branchId: newNote.branchId,
-            branchName: newNote.branchName
-          };
-
-          fetch('/api/products', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newProductEntry)
-          }).catch(() => {});
-
-          return [newProductEntry, ...prev];
-        }
-      });
-
-      const newBarcodeRec: BarcodeRecord = {
-        id: `bar-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        sku: item.sku,
-        productName: item.name,
-        barcodeValue: uniqueBarcodeVal,
-        format: 'code128',
-        template: 'retail_tag_1x2',
-        generatedAt: new Date().toISOString(),
-        batchNo: newBatch.batchNo,
-        batchId: newBatch.id,
-        grnNumber: newNote.grnNumber,
-        purchaseCost: item.unitCost,
-        sellingPrice: newBatch.sellingPrice,
-        printCount: item.quantity,
-        branchId: newNote.branchId,
-        branchName: newNote.branchName
-      };
-      setBarcodes(prev => [newBarcodeRec, ...prev]);
-
-      // Persist barcode record to backend
-      fetch('/api/barcodes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newBarcodeRec)
-      }).catch(e => console.warn('Could not save barcode to server:', e));
-
-      // Add audit movement
-      const mov: StockMovement = {
-        id: `mov-${Date.now()}-${Math.random()}`,
-        type: 'inward_grn',
-        sku: item.sku,
-        productName: item.name,
-        qtyDelta: item.quantity,
-        toZone: newNote.warehouse,
-        branchId: newNote.branchId,
-        branchName: newNote.branchName,
-        timestamp: new Date().toISOString(),
-        operator: user.name,
-        referenceNo: newNote.grnNumber,
-        batchNo: item.batchNo || undefined
-      };
-      setMovements(m => [mov, ...m]);
-
-      // POST Stock movement to server
-      fetch('/api/audit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...mov, isMovement: true, movementType: mov.type, qtyDelta: Number(item.quantity) })
-      }).catch(e => console.warn('Could not post stock movement:', e));
-    });
+    // 2. Sync authoritative PostgreSQL products, batches, barcodes, and stock movements (all persisted atomically in POST /api/inward)
+    await Promise.all([
+      refreshProducts(),
+      refreshBatches(),
+      refreshBarcodes(),
+      refreshAuditData(),
+    ]);
 
     logActivity(
       'Processed Material Inward (GRN)',
       'inward',
-      newNote.grnNumber,
-      `GRN receipt processed by ${user.name} for vendor "${newNote.vendorName}" at branch "${newNote.branchName}". Total value: ₹${newNote.totalValue}. Items received: ${newNote.items.map(i => `${i.name} (${i.quantity} units, Batch: ${i.batchNo})`).join(', ')}.`
+      savedNote.grnNumber,
+      `GRN receipt processed by ${user.name} for vendor "${savedNote.vendorName}" at branch "${savedNote.branchName || currentBranch?.name}". Total value: ₹${savedNote.totalValue}. Items received: ${savedNote.items.map(i => `${i.name} (${i.quantity} units, Batch: ${i.batchNo})`).join(', ')}.`
     );
 
-    // Fetch latest authoritative batches and products from server to keep POS & catalog in sync
-    try {
-      const [bRes, pRes] = await Promise.all([
-        fetch('/api/batches').then(r => r.json()),
-        fetch('/api/products').then(r => r.json())
-      ]);
-      if (bRes.success && Array.isArray(bRes.batches) && bRes.batches.length > 0) {
-        setBatches(bRes.batches);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_batches', JSON.stringify(bRes.batches));
-        }
-      }
-      if (pRes.success && Array.isArray(pRes.products) && pRes.products.length > 0) {
-        setAllProducts(pRes.products);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('iskcon_erp_all_products', JSON.stringify(pRes.products));
-        }
-      }
-    } catch (e) {}
-
-    quickNotification('GRN Created Successfully', `Document ${newNote.grnNumber} processed for branch ${newNote.branchName}.`, 'success');
+    quickNotification('GRN Created Successfully', `Document ${savedNote.grnNumber} processed and synced with PostgreSQL inventory.`, 'success');
   };
 
   const updateInwardNote = async (id: string, updates: Partial<MaterialInwardNote>) => {
@@ -1844,10 +1756,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return n;
     }));
 
+    let updatedServerNote: MaterialInwardNote | undefined;
     try {
       const res = await fetch('/api/inward', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, ...updates, lastUpdatedBy: user.name })
       });
       const resData = await res.json().catch(() => ({}));
@@ -1858,6 +1771,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         quickNotification('Database Error', resData?.error || 'Could not update GRN in PostgreSQL.', 'alert');
         return;
       }
+      if (resData.inwardNote) {
+        updatedServerNote = resData.inwardNote;
+        setInwardNotes(prev => prev.map(n => (n.id === id ? resData.inwardNote : n)));
+      }
     } catch (e: any) {
       if (targetNote) {
         setInwardNotes(prev => prev.map(n => (n.id === id ? targetNote! : n)));
@@ -1867,82 +1784,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // If finalizing a draft to 'completed', apply stock, batches, and movements
+    // If finalizing a draft to 'completed', PostgreSQL already committed product stock, batches, barcodes & movements
     if (wasDraft && updates.status === 'completed') {
-      const itemsToProcess = updates.items || targetNote?.items || [];
-      const grnNum = updates.grnNumber || targetNote?.grnNumber || 'GRN-2026';
-      const whZone = updates.warehouse || targetNote?.warehouse || 'Zone A — Main Retail Floor';
-      const vendor = updates.vendorName || targetNote?.vendorName || 'Supplier';
+      const grnNum = updatedServerNote?.grnNumber || updates.grnNumber || targetNote?.grnNumber || 'GRN-2026';
+      const vendor = updatedServerNote?.vendorName || updates.vendorName || targetNote?.vendorName || 'Supplier';
 
-      itemsToProcess.forEach(item => {
-        setProducts(prev => {
-          const exists = prev.some(p => (p.sku || '').trim().toUpperCase() === item.sku.trim().toUpperCase());
-          if (exists) {
-            return prev.map(p => {
-              if ((p.sku || '').trim().toUpperCase() === item.sku.trim().toUpperCase()) {
-                const newStock = p.stock + item.quantity;
-                const newCost = item.unitCost > 0 ? item.unitCost : p.cost;
-
-                fetch('/api/products', {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    id: p.id,
-                    updates: {
-                      stock: newStock,
-                      cost: newCost,
-                      batchNo: item.batchNo || p.batchNo
-                    }
-                  })
-                }).catch(() => {});
-
-                return {
-                  ...p,
-                  stock: newStock,
-                  cost: newCost,
-                  batchNo: item.batchNo || p.batchNo,
-                  status: newStock <= p.minStock ? 'low_stock' : 'in_stock',
-                  lastUpdated: new Date().toISOString()
-                };
-              }
-              return p;
-            });
-          }
-          return prev;
-        });
-
-        // Add inventory batch
-        const newBatch: InventoryBatch = {
-          id: `bat-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-          sku: item.sku,
-          batchNo: item.batchNo || `BAT-2026-${Math.floor(100 + Math.random() * 900)}`,
-          receivedDate: updates.invoiceDate || new Date().toISOString().slice(0, 10),
-          costPrice: item.unitCost,
-          sellingPrice: item.sellingPrice || (item.unitCost * 1.5),
-          totalQuantity: item.quantity,
-          remainingQuantity: item.quantity,
-          status: 'in_stock',
-          grnNumber: grnNum
-        };
-        setBatches(prev => [newBatch, ...prev]);
-
-        // Add movement
-        const mov: StockMovement = {
-          id: `mov-${Date.now()}-${Math.random()}`,
-          type: 'inward_grn',
-          sku: item.sku,
-          productName: item.name,
-          qtyDelta: item.quantity,
-          toZone: whZone,
-          branchId: targetNote?.branchId || currentBranch?.id || 'branch-mayapur-hq',
-          branchName: targetNote?.branchName || currentBranch?.name || 'Mayapur HQ Central',
-          timestamp: new Date().toISOString(),
-          operator: user.name,
-          referenceNo: grnNum,
-          batchNo: item.batchNo || undefined
-        };
-        setMovements(m => [mov, ...m]);
-      });
+      await Promise.all([
+        refreshProducts(),
+        refreshBatches(),
+        refreshBarcodes(),
+        refreshAuditData(),
+      ]);
 
       logActivity(
         'Finalized Material Inward (GRN)',
@@ -1951,21 +1803,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Draft GRN ${grnNum} finalized and committed by ${user.name} for vendor "${vendor}".`
       );
 
-      // Fetch latest authoritative batches and products from server to keep POS & catalog in sync
-      try {
-        const [bRes, pRes] = await Promise.all([
-          fetch('/api/batches').then(r => r.json()),
-          fetch('/api/products').then(r => r.json())
-        ]);
-        if (bRes.success && Array.isArray(bRes.batches)) {
-          setBatches(bRes.batches);
-        }
-        if (pRes.success && Array.isArray(pRes.products)) {
-          setAllProducts(pRes.products);
-        }
-      } catch (e) {}
-
-      quickNotification('GRN Finalized & Committed', `Draft ${grnNum} successfully committed to inventory.`, 'success');
+      quickNotification('GRN Finalized & Committed', `Draft ${grnNum} successfully committed to PostgreSQL inventory.`, 'success');
     } else {
       quickNotification('Draft Updated', 'Changes saved to draft.', 'info');
     }
@@ -1976,7 +1814,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setInwardNotes(prev => prev.filter(n => n.id !== id));
     try {
       const res = await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
@@ -1995,7 +1834,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshSuppliers = async (): Promise<Supplier[]> => {
     try {
-      const res = await fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json());
+      const res = await fetch('/api/suppliers', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.suppliers)) {
         setSuppliers(res.suppliers);
         return res.suppliers;
@@ -2010,10 +1849,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
-      const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
-      const res = await fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
+      const res = await fetch(`/api/products${branchQuery}`, {
+        headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
+        cache: 'no-store',
+      }).then(r => r.json());
       if (res.success && Array.isArray(res.products)) {
-        setAllProducts(res.products);
+        if (bId && bId !== 'all-branches' && bId !== 'all' && bId !== 'branch-all') {
+          setProducts(res.products);
+        } else {
+          setAllProducts(res.products);
+        }
         return res.products;
       }
     } catch (e) {
@@ -2026,8 +1871,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
-      const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
-      const res = await fetch(`/api/batches${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json());
+      const res = await fetch(`/api/batches${branchQuery}`, {
+        headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
+        cache: 'no-store',
+      }).then(r => r.json());
       if (res.success && Array.isArray(res.batches)) {
         setBatches(res.batches);
         return res.batches;
@@ -2036,6 +1883,60 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Failed to refresh batches:', e);
     }
     return batches;
+  };
+
+  const updateBatchPricing = async (
+    batchId: string,
+    updates: { sellingPrice?: number; costPrice?: number; edition?: string }
+  ): Promise<InventoryBatch | null> => {
+    try {
+      const res = await fetch('/api/batches', {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ id: batchId, ...updates })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data.batch) {
+        quickNotification('Batch Update Failed', data?.error || 'Could not update batch pricing in PostgreSQL.', 'alert');
+        return null;
+      }
+
+      const savedBatch: InventoryBatch = data.batch;
+      setBatches(prev => prev.map(b => (b.id === savedBatch.id ? { ...b, ...savedBatch } : b)));
+
+      // Sync any active open POS cart lines pinned to this specific batch
+      const savedSku = (savedBatch.sku || '').trim().toUpperCase();
+      setCart(prev =>
+        prev.map(item => {
+          const itemSku = (item.product.sku || '').trim().toUpperCase();
+          const matchesBatch =
+            item.batchId === savedBatch.id ||
+            (itemSku === savedSku && item.batchNumber && item.batchNumber === savedBatch.batchNo);
+          if (!matchesBatch) return item;
+          return {
+            ...item,
+            sellingPrice: savedBatch.sellingPrice,
+            costPrice: savedBatch.costPrice,
+            product: {
+              ...item.product,
+              price: savedBatch.sellingPrice,
+              cost: savedBatch.costPrice
+            }
+          };
+        })
+      );
+
+      await Promise.all([refreshProducts(), refreshBatches(), refreshBarcodes()]);
+      quickNotification(
+        'Batch Pricing Updated',
+        `Saved ${savedBatch.batchNo} (Cost: ₹${savedBatch.costPrice.toFixed(2)}, Sell: ₹${savedBatch.sellingPrice.toFixed(2)}).`,
+        'success'
+      );
+      return savedBatch;
+    } catch (e: any) {
+      quickNotification('Batch Update Failed', e?.message || 'Database error while updating batch pricing.', 'alert');
+      return null;
+    }
   };
 
   const addSupplier = (supplierData: Omit<Supplier, 'id' | 'createdAt' | 'code'> & { id?: string; code?: string }): Supplier => {
@@ -2213,101 +2114,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
     } else {
-      // Standard central store order: deduct inventory batches in FIFO order & central product stock
-      setBatches(prevBatches => {
-        let updatedBatches = [...prevBatches];
-
-        for (const cartItem of newOrder.items) {
-          let qtyToDeduct = cartItem.quantity;
-
-          // 1. If batchId is specified on cartItem, deduct from that batch first
-          if (cartItem.batchId) {
-            const target = updatedBatches.find(b => b.id === cartItem.batchId);
-            if (target && target.remainingQuantity > 0) {
-              const take = Math.min(qtyToDeduct, target.remainingQuantity);
-              const rem = target.remainingQuantity - take;
-              updatedBatches = updatedBatches.map(b => b.id === target.id ? {
-                ...b,
-                remainingQuantity: rem,
-                status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
-              } : b);
-              qtyToDeduct -= take;
-            }
-          }
-
-          // 2. If remaining, deduct in strict FIFO order
-          if (qtyToDeduct > 0) {
-            const normSku = (cartItem.product.sku || '').trim().toUpperCase();
-            const activeSkuBatches = updatedBatches
-              .filter(b => (b.sku || '').trim().toUpperCase() === normSku && b.remainingQuantity > 0)
-              .sort((a, b) => {
-                const dComp = (a.receivedDate || '').localeCompare(b.receivedDate || '');
-                if (dComp !== 0) return dComp;
-                return (a.id || a.batchNo || '').localeCompare(b.id || b.batchNo || '');
-              });
-
-            for (const batch of activeSkuBatches) {
-              if (qtyToDeduct <= 0) break;
-              const take = Math.min(qtyToDeduct, batch.remainingQuantity);
-              const rem = batch.remainingQuantity - take;
-              updatedBatches = updatedBatches.map(b => b.id === batch.id ? {
-                ...b,
-                remainingQuantity: rem,
-                status: rem === 0 ? 'out_of_stock' : rem <= 5 ? 'low_stock' : 'in_stock'
-              } : b);
-              qtyToDeduct -= take;
-            }
-          }
-        }
-
-        return updatedBatches;
-      });
-
-      // Deduct product stock
-      setProducts(prev => {
-        const stockDeductions: Record<string, number> = {};
-        for (const cartItem of newOrder.items) {
-          stockDeductions[cartItem.product.id] = (stockDeductions[cartItem.product.id] || 0) + cartItem.quantity;
-        }
-        return prev.map(p => {
-          if (p.id in stockDeductions) {
-            const newStock = Math.max(0, p.stock - stockDeductions[p.id]);
-            return {
-              ...p,
-              stock: newStock,
-              status: newStock === 0 ? 'out_of_stock' : newStock <= p.minStock ? 'low_stock' : 'in_stock'
-            };
-          }
-          return p;
-        });
-      });
+      // Standard central store order: POST /api/orders atomically validates & deducts central product, FIFO batches, and records StockMovement
+      await Promise.all([
+        refreshProducts(),
+        refreshBatches(),
+        refreshAuditData(),
+      ]);
     }
-
-    // Add movement
-    newOrder.items.forEach(cartItem => {
-      const mov: StockMovement = {
-        id: `mov-${Date.now()}-${Math.random()}`,
-        type: 'pos_sale',
-        sku: cartItem.product.sku,
-        productName: cartItem.product.name,
-        qtyDelta: -cartItem.quantity,
-        fromZone: cartItem.product.warehouseZone,
-        branchId: newOrder.branchId,
-        branchName: newOrder.branchName,
-        timestamp: new Date().toISOString(),
-        operator: user.name,
-        referenceNo: newOrder.orderNumber,
-        batchNo: cartItem.product.batchNo || undefined
-      };
-      setMovements(m => [mov, ...m]);
-
-      // POST Stock movement to server
-      fetch('/api/audit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...mov, isMovement: true, movementType: mov.type, qtyDelta: -Number(cartItem.quantity) })
-      }).catch(e => console.warn('Could not post stock movement:', e));
-    });
 
     logActivity(
       'Completed POS Checkout Sale',
@@ -2448,13 +2261,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setCart(prev => {
-      // If cashier explicitly selected/scanned a specific batch ID:
-      if (requestedBatchId) {
-        const targetBatch = batches.find(b => b.id === requestedBatchId);
-        const bId = targetBatch?.id;
-        const bNum = targetBatch?.batchNo || product.batchNo;
-        const bPrice = targetBatch ? targetBatch.sellingPrice : product.price;
-        const bCost = targetBatch ? targetBatch.costPrice : product.cost;
+      // If cashier explicitly selected/scanned a specific batch ID with available stock:
+      const targetBatch = requestedBatchId
+        ? batches.find(b => b.id === requestedBatchId && Number(b.remainingQuantity) > 0)
+        : undefined;
+      if (targetBatch) {
+        const bId = targetBatch.id;
+        const bNum = targetBatch.batchNo || product.batchNo;
+        const bPrice = targetBatch.sellingPrice;
+        const bCost = targetBatch.costPrice;
 
         const existingIndex = prev.findIndex(item => 
           (item.product.sku || '').trim().toUpperCase() === sku &&
@@ -2992,7 +2807,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (response.ok && res.success) {
         const bId = currentBranch?.id;
         const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
-        const branchHeaders: Record<string, string> = bId ? { 'x-branch-id': bId } : {};
+        const branchHeaders = authHeaders(bId ? { 'x-branch-id': bId } : undefined);
 
         const [
           prodRes,
@@ -3007,14 +2822,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ordRes,
         ] = await Promise.all([
           fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/users', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/users', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/suppliers', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/branches', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/categories', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/sales-tags', { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/suppliers', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/branches', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/categories', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/sales-tags', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetch(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetchRecycleBin(),
         ]);
@@ -3452,6 +3267,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         batches,
         setBatches,
         refreshBatches,
+        updateBatchPricing,
         zones,
         fetchNextZoneCode,
         addZone,
@@ -3518,6 +3334,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         restoreItem,
         permanentDeleteItem,
         emptyRecycleBin,
+        getAuthHeaders: authHeaders,
         isInitialLoading,
         categories,
         addCategory,

@@ -51,7 +51,9 @@ export const MaterialInwardWizard: React.FC = () => {
     currentBranch,
     settings,
     suppliers,
-    addSupplier
+    addSupplier,
+    categories,
+    getAuthHeaders
   } = useERP();
   
   // List-First Page View State
@@ -160,8 +162,8 @@ export const MaterialInwardWizard: React.FC = () => {
         vendorName: vendorName.trim() || 'Draft Supplier',
         invoiceDate: invoiceDate || new Date().toISOString().slice(0, 10),
         warehouse: resolvedZoneCode,
-        branchId: currentBranch?.id || 'branch-mayapur-hq',
-        branchName: currentBranch?.name || 'Mayapur HQ Central',
+        branchId: currentBranch?.id || '',
+        branchName: currentBranch?.name || '',
         items: items,
         status: 'draft' as const,
         totalValue: totalGrnValue,
@@ -216,8 +218,8 @@ export const MaterialInwardWizard: React.FC = () => {
       quickNotification('Validation Error', 'PO Number is mandatory.', 'alert');
       return;
     }
-    if (items.length === 0 || items.some(i => !i.sku || Number(i.quantity) <= 0)) {
-      quickNotification('Validation Error', 'Please ensure all items have a valid product SKU and quantity greater than 0.', 'alert');
+    if (items.length === 0 || items.some(i => !i.sku?.trim() || !i.name?.trim() || Number(i.quantity) <= 0)) {
+      quickNotification('Validation Error', 'Please ensure all items have a valid Product SKU, Product Title, and quantity greater than 0.', 'alert');
       return;
     }
 
@@ -238,8 +240,8 @@ export const MaterialInwardWizard: React.FC = () => {
         vendorName: vendorName.trim(),
         invoiceDate: invoiceDate,
         warehouse: resolvedZoneCode,
-        branchId: currentBranch?.id || 'branch-mayapur-hq',
-        branchName: currentBranch?.name || 'Mayapur HQ Central',
+        branchId: currentBranch?.id || '',
+        branchName: currentBranch?.name || '',
         items: items,
         status: 'completed' as const,
         totalValue: totalGrnValue,
@@ -1047,12 +1049,20 @@ export const MaterialInwardWizard: React.FC = () => {
             <div className="space-y-6">
               <DynamicShipmentItemsTable
                 availableProducts={products}
+                categories={categories}
+                branchId={currentBranch?.id}
+                getAuthHeaders={getAuthHeaders}
                 initialRows={
                   items.length > 0
                     ? items.map(item => ({
                         id: item.id,
                         sku: item.sku,
                         description: item.name,
+                        category: item.category,
+                        unit: item.unit,
+                        isCatalogMatched: products.some(
+                          p => p.sku.trim().toUpperCase() === item.sku.trim().toUpperCase()
+                        ),
                         quantity: item.quantity,
                         unitCost: item.unitCost,
                         sellingPrice: item.sellingPrice ?? '',
@@ -1066,8 +1076,10 @@ export const MaterialInwardWizard: React.FC = () => {
                   setItems(
                     newRows.map(r => ({
                       id: r.id,
-                      sku: r.sku || '',
-                      name: r.description || '',
+                      sku: (r.sku || '').trim(),
+                      name: (r.description || '').trim(),
+                      category: r.category,
+                      unit: r.unit,
                       quantity: typeof r.quantity === 'number' ? r.quantity : parseFloat(r.quantity) || 0,
                       unitCost: typeof r.unitCost === 'number' ? r.unitCost : parseFloat(r.unitCost) || 0,
                       sellingPrice: typeof r.sellingPrice === 'number' ? r.sellingPrice : parseFloat(r.sellingPrice) || 0,
@@ -1101,8 +1113,8 @@ export const MaterialInwardWizard: React.FC = () => {
                   </button>
                   <button
                     onClick={() => {
-                      if (items.length === 0 || items.some(i => !i.sku || Number(i.quantity) <= 0)) {
-                        quickNotification('Validation Error', 'Please ensure all item rows have a valid Product SKU and quantity greater than 0.', 'alert');
+                      if (items.length === 0 || items.some(i => !i.sku?.trim() || !i.name?.trim() || Number(i.quantity) <= 0)) {
+                        quickNotification('Validation Error', 'Please ensure all item rows have a valid Product SKU, Product Title, and quantity greater than 0.', 'alert');
                         return;
                       }
                       setStep(3);
