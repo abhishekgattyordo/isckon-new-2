@@ -2439,8 +2439,8 @@ export const POSTerminal: React.FC = () => {
       {/* Receipt Preview Modal */}
       {showReceiptPreview && lastOrder && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#FFFFFF] dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E7EB] dark:border-slate-800">
+          <div className="w-full max-w-md rounded-2xl bg-[#FFFFFF] dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E7EB] dark:border-slate-800 shrink-0">
               <div className="flex items-center gap-2 font-semibold text-base text-[#10B981]">
                 <CheckCircle2 className="w-5 h-5" />
                 <span>Transaction Approved</span>
@@ -2451,7 +2451,7 @@ export const POSTerminal: React.FC = () => {
             </div>
 
             {/* Authentic Invoice Body */}
-            <div id="pos-receipt-print-section" className="p-5 rounded-xl bg-[#FAFAFA] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-800 space-y-4 font-mono text-xs">
+            <div id="pos-receipt-print-section" className="p-5 rounded-xl bg-[#FAFAFA] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-800 space-y-4 font-mono text-xs max-h-[55vh] overflow-y-auto pr-1">
               <div className="text-center border-b border-dashed border-[#E5E7EB] dark:border-slate-800 pb-3">
                 <h3 className="font-bold text-sm text-[#111827] dark:text-white font-sans uppercase">
                   {settings.appTitle}

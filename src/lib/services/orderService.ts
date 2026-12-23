@@ -341,9 +341,17 @@ export async function createOrder(
           const cumulativeRequested = (requestedQtyByProdId.get(prod.id) || 0) + qty;
           requestedQtyByProdId.set(prod.id, cumulativeRequested);
 
-          if (prod.stock < cumulativeRequested) {
+          const activeBatchesCheck = await tx.inventoryBatch.findMany({
+            where: {
+              sku: { equals: prod.sku, mode: 'insensitive' },
+              remainingQuantity: { gt: 0 },
+            },
+          });
+          const trueAvailableStock = activeBatchesCheck.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
+
+          if (trueAvailableStock < cumulativeRequested) {
             const err: any = new Error(
-              `Insufficient stock for ${prod.name || prod.sku}. Available: ${prod.stock}, requested: ${cumulativeRequested}`
+              `Insufficient stock for ${prod.name || prod.sku}. Available: ${trueAvailableStock}, requested: ${cumulativeRequested}`
             );
             err.status = 400;
             throw err;
@@ -425,17 +433,20 @@ export async function createOrder(
           if (!prod) continue;
 
           const qty = Math.max(0, Number(cartItem.quantity || 0));
-          const currentStock = runningStockByProdId.has(prod.id)
-            ? (runningStockByProdId.get(prod.id) as number)
-            : prod.stock;
-          const newStock = Math.max(0, currentStock - qty);
-          runningStockByProdId.set(prod.id, newStock);
+
+          const postBatches = await tx.inventoryBatch.findMany({
+            where: {
+              sku: { equals: prod.sku, mode: 'insensitive' },
+              remainingQuantity: { gt: 0 },
+            },
+          });
+          const trueStock = postBatches.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
 
           await tx.product.update({
             where: { id: prod.id },
             data: {
-              stock: newStock,
-              status: newStock === 0 ? 'out_of_stock' : newStock <= (prod.minStock || 5) ? 'low_stock' : 'in_stock',
+              stock: trueStock,
+              status: trueStock === 0 ? 'out_of_stock' : trueStock <= (prod.minStock || 5) ? 'low_stock' : 'in_stock',
               lastUpdated: new Date(),
             },
           });

@@ -228,7 +228,7 @@ async function applyInwardStockSideEffects(
           stock: newStock,
           cost: unitCostVal > 0 ? unitCostVal : prod.cost,
           price: item.sellingPrice != null && Number(item.sellingPrice) > 0 ? Number(item.sellingPrice) : prod.price,
-          batchNo: prod.batchNo || batchNoVal,
+          batchNo: batchNoVal,
           status: newStock === 0 ? 'out_of_stock' : newStock > (prod.minStock || 5) ? 'in_stock' : 'low_stock',
           lastUpdated: new Date(),
         };

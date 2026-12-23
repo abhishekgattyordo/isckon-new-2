@@ -60,7 +60,7 @@ function normalizeTags(raw: unknown): string[] {
   return [];
 }
 
-function mapPrismaProduct(p: any, batchInfo?: { price: number; batchNo: string }): Product {
+function mapPrismaProduct(p: any, batchInfo?: { price?: number; batchNo: string }): Product {
   const bId = p.branchId || (
     p.sku?.startsWith('MGL-') || p.warehouseZone?.includes('Mangalore') ? 'branch-mangalore' :
     p.sku?.startsWith('BLR-') || p.warehouseZone?.includes('Bangalore') ? 'branch-bangalore' :
@@ -85,7 +85,7 @@ function mapPrismaProduct(p: any, batchInfo?: { price: number; batchNo: string }
     category: p.category,
     subcategory: p.subcategory || undefined,
     unit: p.unit || 'PCS',
-    price: batchInfo ? batchInfo.price : Number(p.price),
+    price: (p.price !== undefined && p.price !== null && Number(p.price) > 0) ? Number(p.price) : (batchInfo?.price ? Number(batchInfo.price) : 0),
     cost: Number(p.cost),
     taxRate: p.taxRate !== undefined && p.taxRate !== null ? Number(p.taxRate) : undefined,
     hsnCode: p.hsnCode || undefined,
@@ -309,21 +309,29 @@ export async function getProducts(
       take: isPaginatedRequest && !isStallScopedQuery ? limit : undefined,
     });
 
-    const fifoPriceMap = new Map<string, { price: number; batchNo: string }>();
+    const skuTotalRemainingMap = new Map<string, number>();
+    const fifoPriceMap = new Map<string, { batchNo: string }>();
     const activeBatches = await db.inventoryBatch.findMany({
       where: { remainingQuantity: { gt: 0 } },
       orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
     for (const b of activeBatches) {
       const normSku = (b.sku || '').trim().toUpperCase();
+      skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
       if (!fifoPriceMap.has(normSku)) {
-        fifoPriceMap.set(normSku, { price: Number(b.sellingPrice), batchNo: b.batchNo });
+        fifoPriceMap.set(normSku, { batchNo: b.batchNo });
       }
     }
 
     const mapped: Product[] = dbProducts.map(p => {
       const normSku = (p.sku || '').trim().toUpperCase();
-      return mapPrismaProduct(p, fifoPriceMap.get(normSku));
+      const activeStock = skuTotalRemainingMap.has(normSku) ? skuTotalRemainingMap.get(normSku)! : 0;
+      const updatedP = {
+        ...p,
+        stock: activeStock,
+        status: activeStock > 0 ? (activeStock <= (p.minStock || 5) ? 'low_stock' : 'in_stock') : 'out_of_stock',
+      };
+      return mapPrismaProduct(updatedP, fifoPriceMap.get(normSku));
     });
 
     const filtered = await filterByStallManifest(mapped, { userId, userEmail, userRole, stallId, eventId });
