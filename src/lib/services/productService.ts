@@ -297,6 +297,20 @@ export async function getProducts(
       }
     }
 
+    const skuTotalRemainingMap = new Map<string, number>();
+    const fifoPriceMap = new Map<string, { batchNo: string; price?: number }>();
+    const activeBatches = await db.inventoryBatch.findMany({
+      where: { remainingQuantity: { gt: 0 } },
+      orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    });
+    for (const b of activeBatches) {
+      const normSku = (b.sku || '').trim().toUpperCase();
+      skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
+      if (!fifoPriceMap.has(normSku)) {
+        fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+      }
+    }
+
     const totalCount = await db.product.count({
       where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
     });
@@ -309,29 +323,17 @@ export async function getProducts(
       take: isPaginatedRequest && !isStallScopedQuery ? limit : undefined,
     });
 
-    const skuTotalRemainingMap = new Map<string, number>();
-    const fifoPriceMap = new Map<string, { batchNo: string }>();
-    const activeBatches = await db.inventoryBatch.findMany({
-      where: { remainingQuantity: { gt: 0 } },
-      orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-    });
-    for (const b of activeBatches) {
-      const normSku = (b.sku || '').trim().toUpperCase();
-      skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
-      if (!fifoPriceMap.has(normSku)) {
-        fifoPriceMap.set(normSku, { batchNo: b.batchNo });
-      }
-    }
-
     const mapped: Product[] = dbProducts.map(p => {
       const normSku = (p.sku || '').trim().toUpperCase();
-      const activeStock = skuTotalRemainingMap.has(normSku) ? skuTotalRemainingMap.get(normSku)! : 0;
+      const activeStock = skuTotalRemainingMap.get(normSku) || 0;
+      const bInfo = fifoPriceMap.get(normSku);
       const updatedP = {
         ...p,
         stock: activeStock,
+        price: bInfo?.price && bInfo.price > 0 ? bInfo.price : p.price,
         status: activeStock > 0 ? (activeStock <= (p.minStock || 5) ? 'low_stock' : 'in_stock') : 'out_of_stock',
       };
-      return mapPrismaProduct(updatedP, fifoPriceMap.get(normSku));
+      return mapPrismaProduct(updatedP, bInfo);
     });
 
     const filtered = await filterByStallManifest(mapped, { userId, userEmail, userRole, stallId, eventId });

@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 
 export const UserManagement: React.FC = () => {
-  const { users, addUser, updateUser, deleteUser, refreshUsers, refreshBranches, user: currentUser, quickNotification, branches } = useERP();
+  const { users, addUser, updateUser, deleteUser, refreshUsers, refreshBranches, user: currentUser, quickNotification, branches, currentBranch } = useERP();
   const isCurrentSuperAdmin = isSuperAdmin(currentUser);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -668,31 +668,44 @@ export const UserManagement: React.FC = () => {
                 </div>
 
                 {/* Primary Operating Branch */}
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-amber-600" />
-                    Primary Operating Branch
-                  </label>
-                  <select
-                    value={selectedBranchId}
-                    onChange={e => {
-                      const newBId = e.target.value;
-                      setSelectedBranchId(newBId);
-                      if (!isMultiBranch) {
-                        setAccessibleBranchIds([newBId]);
-                      } else if (!accessibleBranchIds.includes(newBId)) {
-                        setAccessibleBranchIds(prev => [...prev, newBId]);
-                      }
-                    }}
-                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-[#E8E2D9] dark:border-slate-800 bg-white dark:bg-slate-900 text-[#1F1916] dark:text-white focus:outline-hidden focus:ring-1 focus:ring-amber-500 focus:border-amber-500 font-semibold"
-                  >
-                    {branches.map(b => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.code}) — {b.city}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {isSuperAdmin(currentUser) ? (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-amber-600" />
+                      Primary Operating Branch
+                    </label>
+                    <select
+                      value={selectedBranchId}
+                      onChange={e => {
+                        const newBId = e.target.value;
+                        setSelectedBranchId(newBId);
+                        if (!isMultiBranch) {
+                          setAccessibleBranchIds([newBId]);
+                        } else if (!accessibleBranchIds.includes(newBId)) {
+                          setAccessibleBranchIds(prev => [...prev, newBId]);
+                        }
+                      }}
+                      className="w-full px-3.5 py-2 text-xs rounded-xl border border-[#E8E2D9] dark:border-slate-800 bg-white dark:bg-slate-900 text-[#1F1916] dark:text-white focus:outline-hidden focus:ring-1 focus:ring-amber-500 focus:border-amber-500 font-semibold"
+                    >
+                      {branches.map(b => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.code}) — {b.city}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-amber-600" />
+                      Assigned Branch (Locked)
+                    </label>
+                    <div className="w-full px-3.5 py-2 text-xs rounded-xl border border-[#E8E2D9] dark:border-slate-800 bg-slate-100 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 font-semibold flex items-center justify-between">
+                      <span>{currentBranch?.name || currentUser?.branch || 'Assigned Branch'}</span>
+                      <span className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 px-2 py-0.5 rounded-full font-bold">Auto-Assigned</span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Shift Schedule */}
                 <div className="space-y-1.5">

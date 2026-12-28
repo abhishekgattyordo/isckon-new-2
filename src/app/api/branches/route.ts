@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBranches, createBranch, updateBranch, deleteBranch } from '@/lib/services/branchService';
 import { formatApiError } from '@/lib/prisma';
-import { isSameOriginRequest, resolveDeletedByActor } from '@/lib/serverAuth';
+import { isSameOriginRequest, resolveDeletedByActor, getSessionFromRequest, isSuperAdminRole } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,6 +24,10 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session || !isSuperAdminRole(session.role)) {
+      return NextResponse.json({ success: false, error: 'Unauthorized: Only Super Administrators can create branch records.' }, { status: 403 });
+    }
     const data = await req.json();
     if (!data?.name?.trim() || !data?.code?.trim() || !data?.city?.trim()) {
       return NextResponse.json(
@@ -41,6 +45,10 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session || !isSuperAdminRole(session.role)) {
+      return NextResponse.json({ success: false, error: 'Unauthorized: Only Super Administrators can update branch records.' }, { status: 403 });
+    }
     const data = await req.json();
     if (!data?.id) {
       return NextResponse.json({ success: false, error: 'Branch ID is required' }, { status: 400 });
@@ -60,6 +68,10 @@ export async function DELETE(req: NextRequest) {
   try {
     if (!isSameOriginRequest(req)) {
       return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
+    const session = getSessionFromRequest(req);
+    if (!session || !isSuperAdminRole(session.role)) {
+      return NextResponse.json({ success: false, error: 'Unauthorized: Only Super Administrators can delete branch records.' }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');

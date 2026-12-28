@@ -7,7 +7,7 @@ import {
 } from '@/lib/services/recycleBinService';
 import { RecycleItemType } from '@/types';
 import { formatApiError } from '@/lib/prisma';
-import { isSameOriginRequest } from '@/lib/serverAuth';
+import { isSameOriginRequest, getSessionFromRequest } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,11 +32,14 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const filterType = searchParams.get('type');
+    const branchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
+    const session = getSessionFromRequest(req);
+
     if (filterType && !isValidRecycleType(filterType)) {
       return NextResponse.json({ success: false, error: 'Invalid recycle bin entity type' }, { status: 400 });
     }
 
-    let items = await getAllRecycleBinItems();
+    let items = await getAllRecycleBinItems(branchId, session ? { userId: session.userId, email: session.email, role: session.role } : undefined);
     if (filterType) {
       items = items.filter(i => i.type === filterType);
     }

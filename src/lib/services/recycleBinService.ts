@@ -201,17 +201,56 @@ async function syncOrphanedSoftDeletedRecords(): Promise<void> {
   }
 }
 
-export async function getAllRecycleBinItems(): Promise<RecycleBinItem[]> {
+export async function getAllRecycleBinItems(
+  branchId?: string,
+  actor?: { userId?: string; email?: string; role?: string }
+): Promise<RecycleBinItem[]> {
   try {
     const db = requireDatabase();
     await ensureRecycleBinSchema(db);
     await syncOrphanedSoftDeletedRecords();
 
+    const roleLower = (actor?.role || '').toLowerCase().trim();
+    const isAdmin =
+      roleLower === 'super admin' ||
+      roleLower === 'administrator' ||
+      roleLower === 'system admin';
+
+    const whereClause: any = {};
+    if (!isAdmin && branchId && branchId !== '*' && branchId !== 'all-branches') {
+      whereClause.OR = [
+        { branchId },
+        { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
+        { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
+        // Also fallback to checking inside JSONB deletedData for legacy records
+        { branchId: null },
+      ];
+    } else if (isAdmin && branchId && branchId !== '*' && branchId !== 'all-branches') {
+      whereClause.OR = [
+        { branchId },
+        { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
+        { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
+      ];
+    }
+
     const rows = await db.recycleBin.findMany({
+      where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
       orderBy: { deletedAt: 'desc' },
     });
 
-    return rows.map(formatRecycleItemFromRow);
+    const filtered = rows.filter((r: any) => {
+      if (isAdmin && (!branchId || branchId === '*' || branchId === 'all-branches')) return true;
+      if (!r.branchId) {
+        // Check JSONB deletedData branchId if top-level branchId is missing
+        const data = (r.deletedData || {}) as any;
+        const bId = data.branchId || data.branch_id;
+        if (!bId) return true; // Show legacy unassigned records
+        return bId === branchId || bId === (branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId);
+      }
+      return r.branchId === branchId || r.branchId === (branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId);
+    });
+
+    return filtered.map(formatRecycleItemFromRow);
   } catch (error) {
     handlePrismaError('getAllRecycleBinItems', error);
   }
