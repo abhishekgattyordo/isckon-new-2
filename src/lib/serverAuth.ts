@@ -18,13 +18,10 @@ const globalForAuth = globalThis as unknown as {
 };
 
 function getSessionSecret(): string {
-  const configured = process.env.SESSION_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
+  const configured = process.env.SESSION_SECRET?.trim() || process.env.AUTH_SECRET?.trim() || process.env.DATABASE_URL?.trim();
   if (configured) return configured;
 
-  if (!globalForAuth.__erpSessionSecret) {
-    globalForAuth.__erpSessionSecret = crypto.randomBytes(32).toString('hex');
-  }
-  return globalForAuth.__erpSessionSecret;
+  return 'iskcon_retail_erp_persistent_fallback_secret_2026';
 }
 
 function toBase64Url(input: Buffer | string): string {
