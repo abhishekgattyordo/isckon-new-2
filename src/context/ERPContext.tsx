@@ -1277,7 +1277,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const auth = localStorage.getItem('iskcon_erp_auth') === 'true';
-      setIsAuthenticated(auth);
+      const token = localStorage.getItem('iskcon_erp_token');
+      const validAuth = auth && Boolean(token);
+      setIsAuthenticated(validAuth);
+      if (!validAuth && auth) {
+        localStorage.removeItem('iskcon_erp_auth');
+        localStorage.removeItem('iskcon_erp_user');
+      }
       const storedUser = localStorage.getItem('iskcon_erp_user');
       if (storedUser) {
         try {
