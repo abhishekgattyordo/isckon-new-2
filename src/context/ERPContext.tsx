@@ -947,7 +947,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const branchHeaders = authHeaders(bId ? { 'x-branch-id': bId } : undefined);
         const authOnlyHeaders = authHeaders();
 
-        if (!isAuthenticated) {
+        if (!isAuthenticated || !sessionTokenRef.current || !user || !user.id || user.id.trim() === '') {
           const [usersWrap, branchesWrap, suppliersWrap, salesTagsWrap] = await Promise.all([
             fetchJsonWithStatus('/api/users', { cache: 'no-store' }),
             fetchJsonWithStatus('/api/branches', { cache: 'no-store' }),
