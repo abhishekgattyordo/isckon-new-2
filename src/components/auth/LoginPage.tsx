@@ -47,6 +47,7 @@ export const LoginPage: React.FC = () => {
     user: UserProfile;
     email: string;
     pass: string;
+    token?: string;
     accessibleBranches: Branch[];
   } | null>(null);
 
@@ -216,6 +217,7 @@ export const LoginPage: React.FC = () => {
       const [authRes, freshBranches] = await Promise.all([
         fetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: clean, password: inputPass }),
         }),
@@ -234,6 +236,7 @@ export const LoginPage: React.FC = () => {
       }
 
       const authenticatedUser: UserProfile = authData.user;
+      const authToken: string | undefined = typeof authData.token === 'string' && authData.token ? authData.token : undefined;
       const userBranches = getUserBranches(authenticatedUser, freshBranches);
       setIsSubmitting(false);
 
@@ -242,12 +245,13 @@ export const LoginPage: React.FC = () => {
           user: authenticatedUser,
           email: authenticatedUser.email,
           pass: inputPass,
+          token: authToken,
           accessibleBranches: userBranches,
         });
         setLoginStage('select_branch');
       } else {
         const targetBranchId = userBranches[0]?.id || authenticatedUser.branchId;
-        await login(authenticatedUser.email, inputPass, targetBranchId, authenticatedUser);
+        await login(authenticatedUser.email, inputPass, targetBranchId, authenticatedUser, authToken);
       }
     } catch (e: any) {
       setIsSubmitting(false);
@@ -270,7 +274,7 @@ export const LoginPage: React.FC = () => {
     if (!pendingUser) return;
     setIsSubmitting(true);
     try {
-      await login(pendingUser.email, pendingUser.pass, branch.id, pendingUser.user);
+      await login(pendingUser.email, pendingUser.pass, branch.id, pendingUser.user, pendingUser.token);
     } finally {
       setIsSubmitting(false);
     }

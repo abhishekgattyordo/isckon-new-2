@@ -10,17 +10,10 @@ export interface EventActor {
   role?: string;
 }
 
-let eventStallSchemaEnsured = false;
+let eventStallSchemaEnsured = true;
 
-export async function ensureEventStallSchema(db: any): Promise<void> {
-  if (eventStallSchemaEnsured) return;
-  try {
-    await db.$executeRawUnsafe('ALTER TABLE event_stalls ADD COLUMN IF NOT EXISTS manager_id VARCHAR(64)').catch(() => {});
-    await db.$executeRawUnsafe('ALTER TABLE event_allocations ADD COLUMN IF NOT EXISTS manager_id VARCHAR(64)').catch(() => {});
-    eventStallSchemaEnsured = true;
-  } catch {
-    eventStallSchemaEnsured = true;
-  }
+export async function ensureEventStallSchema(_db: any): Promise<void> {
+  // Non-blocking no-op to prevent connection pool exhaustion
 }
 
 export function isActorStallManager(

@@ -16,6 +16,7 @@ import { formatApiError } from '@/lib/prisma';
 import {
   getSessionFromRequest,
   isBranchAdminRole,
+  isSuperAdminRole,
   isSameOriginRequest,
   resolveDeletedByActor,
 } from '@/lib/serverAuth';
@@ -50,7 +51,10 @@ export async function GET(req: NextRequest) {
     }
 
     const includeDeleted = searchParams.get('includeDeleted') === 'true';
-    const branchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
+    const requestedBranchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
+    const branchId = isSuperAdminRole(session.role)
+      ? requestedBranchId
+      : (session.branchId || requestedBranchId);
     const events = await getEvents(includeDeleted, branchId, actor);
     return NextResponse.json({ success: true, events: events || [], dbConnected: true });
   } catch (error) {

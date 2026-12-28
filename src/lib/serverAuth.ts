@@ -13,10 +13,6 @@ export interface SessionPayload {
   exp: number;
 }
 
-const globalForAuth = globalThis as unknown as {
-  __erpSessionSecret?: string;
-};
-
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim() || process.env.AUTH_SECRET?.trim() || process.env.DATABASE_URL?.trim();
   if (configured) return configured;
@@ -63,12 +59,19 @@ export function createSessionToken(data: {
 }
 
 export function verifySessionToken(token?: string | null): SessionPayload | null {
-  if (!token || typeof token !== 'string') return null;
+  if (!token || typeof token !== 'string') {
+    return null;
+  }
   const parts = token.split('.');
-  if (parts.length !== 2) return null;
+  if (parts.length !== 2) {
+    console.warn('[Auth] Token verification failed: malformed token structure');
+    return null;
+  }
 
   const [encodedPayload, encodedSig] = parts;
-  if (!encodedPayload || !encodedSig) return null;
+  if (!encodedPayload || !encodedSig) {
+    return null;
+  }
 
   try {
     const expectedSig = crypto
@@ -76,15 +79,23 @@ export function verifySessionToken(token?: string | null): SessionPayload | null
       .update(encodedPayload)
       .digest();
     const providedSig = fromBase64Url(encodedSig);
-    if (expectedSig.length !== providedSig.length) return null;
-    if (!crypto.timingSafeEqual(expectedSig, providedSig)) return null;
+    if (expectedSig.length !== providedSig.length || !crypto.timingSafeEqual(expectedSig, providedSig)) {
+      console.warn('[Auth] Token verification failed: signature mismatch');
+      return null;
+    }
 
     const payload = JSON.parse(fromBase64Url(encodedPayload).toString('utf8')) as SessionPayload;
-    if (!payload?.userId || !payload?.email || !payload?.exp || payload.exp <= Date.now()) {
+    if (!payload?.userId || !payload?.email || !payload?.exp) {
+      console.warn('[Auth] Token verification failed: missing payload fields');
+      return null;
+    }
+    if (payload.exp <= Date.now()) {
+      console.warn('[Auth] Token verification failed: session expired');
       return null;
     }
     return payload;
   } catch {
+    console.warn('[Auth] Token verification failed: parse error');
     return null;
   }
 }
@@ -94,18 +105,27 @@ export function getSessionFromRequest(req: NextRequest): SessionPayload | null {
   if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
     const bearerToken = authHeader.slice(7).trim();
     const verified = verifySessionToken(bearerToken);
-    if (verified) return verified;
+    if (verified) {
+      return verified;
+    }
   }
 
   const cookieToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (cookieToken) {
-    return verifySessionToken(cookieToken);
+    const verified = verifySessionToken(cookieToken);
+    if (verified) {
+      return verified;
+    }
   }
+
   return null;
 }
 
 export function isHttpsRequest(req?: NextRequest): boolean {
   if (!req) return process.env.NODE_ENV === 'production';
+  const origin = (req.headers.get('origin') || '').trim().toLowerCase();
+  const referer = (req.headers.get('referer') || '').trim().toLowerCase();
+  if (origin.startsWith('https://') || referer.startsWith('https://')) return true;
   const proto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
   if (proto === 'https') return true;
   if (proto === 'http') return false;

@@ -49,6 +49,7 @@ const ProductSearchCombobox: React.FC<ProductSearchComboboxProps> = ({
   onSelect,
   branchId
 }) => {
+  const { getAuthHeaders } = useERP();
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [results, setResults] = useState<Product[]>([]);
@@ -78,7 +79,11 @@ const ProductSearchCombobox: React.FC<ProductSearchComboboxProps> = ({
       try {
         const queryParam = searchTerm.trim() ? `&search=${encodeURIComponent(searchTerm.trim())}` : '';
         const branchParam = branchId && branchId !== '*' ? `&branchId=${branchId}` : '';
-        const res = await fetch(`/api/products?limit=8${queryParam}${branchParam}`).then(r => r.json());
+        const res = await fetch(`/api/products?limit=8${queryParam}${branchParam}`, {
+          credentials: 'include',
+          headers: getAuthHeaders(branchId && branchId !== '*' ? { 'x-branch-id': branchId } : undefined),
+          cache: 'no-store',
+        }).then(r => r.json());
         if (res.success && Array.isArray(res.products)) {
           setResults(res.products.slice(0, 8));
         } else {

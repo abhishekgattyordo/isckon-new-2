@@ -46,6 +46,7 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
     refreshProducts,
     refreshSuppliers,
     refreshBatches,
+    getAuthHeaders,
   } = useERP();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -78,12 +79,13 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
       : 'Mayapur HQ Central';
 
   const authHeaders = useMemo(
-    () => ({
-      'x-user-email': user?.email || '',
-      'x-user-id': user?.id || '',
-      'x-branch-id': effectiveBranchId,
-    }),
-    [user?.email, user?.id, effectiveBranchId]
+    () =>
+      getAuthHeaders({
+        'x-user-email': user?.email || '',
+        'x-user-id': user?.id || '',
+        'x-branch-id': effectiveBranchId,
+      }),
+    [getAuthHeaders, user?.email, user?.id, effectiveBranchId]
   );
 
   const flaggedSuppliers = useMemo(
@@ -128,7 +130,10 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
 
   const handleDownloadTemplate = async () => {
     try {
-      const res = await fetch('/api/products/import/template');
+      const res = await fetch('/api/products/import/template', {
+        credentials: 'include',
+        headers: authHeaders,
+      });
       if (!res.ok) throw new Error('Failed to download Excel template');
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -165,6 +170,7 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
 
       const res = await fetch('/api/products/import', {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders,
         body: form,
       });
@@ -193,6 +199,7 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
     try {
       const res = await fetch('/api/products/import', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -236,6 +243,7 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
 
       const res = await fetch('/api/products/import', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -283,6 +291,7 @@ export const BulkProductImportModal: React.FC<BulkProductImportModalProps> = ({
     try {
       const res = await fetch('/api/products/import', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,

@@ -83,7 +83,8 @@ export const SalesPromotions: React.FC = () => {
     users,
     allocations,
     setAllocations,
-    fetchAllocations
+    fetchAllocations,
+    getAuthHeaders
   } = useERP();
 
   // Navigation State
@@ -606,8 +607,8 @@ export const SalesPromotions: React.FC = () => {
       setIsLoadingEventData(true);
       const q = new URLSearchParams({ eventId });
       const [allocRes, txRes] = await Promise.all([
-        fetch(`/api/events/allocations?${q.toString()}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-        fetch(`/api/events/transactions?eventId=${encodeURIComponent(eventId)}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
+        fetch(`/api/events/allocations?${q.toString()}`, { credentials: 'include', headers: getAuthHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+        fetch(`/api/events/transactions?eventId=${encodeURIComponent(eventId)}`, { credentials: 'include', headers: getAuthHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false }))
       ]);
 
       if (allocRes.success && Array.isArray(allocRes.allocations)) {
@@ -624,7 +625,7 @@ export const SalesPromotions: React.FC = () => {
     } finally {
       setIsLoadingEventData(false);
     }
-  }, [setAllocations]);
+  }, [setAllocations, getAuthHeaders]);
 
   useEffect(() => {
     const targetId = selectedEvent?.id || selectedEventId;
@@ -669,7 +670,7 @@ export const SalesPromotions: React.FC = () => {
   const [selectedMemberModalEmail, setSelectedMemberModalEmail] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/events/discount-ledger')
+    fetch('/api/events/discount-ledger', { credentials: 'include', headers: getAuthHeaders(), cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
         if (data.success && Array.isArray(data.entries)) {
@@ -677,7 +678,7 @@ export const SalesPromotions: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [activeTab]);
+  }, [activeTab, getAuthHeaders]);
 
   const [emailManifestModalOpen, setEmailManifestModalOpen] = useState(false);
   const [selectedStallForEmail, setSelectedStallForEmail] = useState<any>(null);
@@ -900,7 +901,8 @@ export const SalesPromotions: React.FC = () => {
     try {
       const res = await fetch('/api/events/allocations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(targetAlloc)
       });
       const data = await res.json();
@@ -944,10 +946,11 @@ export const SalesPromotions: React.FC = () => {
 
       await fetch('/api/events/discount-ledger', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(ledgerPayload)
       });
-      const ledgerRes = await fetch('/api/events/discount-ledger');
+      const ledgerRes = await fetch('/api/events/discount-ledger', { credentials: 'include', headers: getAuthHeaders(), cache: 'no-store' });
       const ledgerData = await ledgerRes.json();
       if (ledgerData.success && Array.isArray(ledgerData.entries)) {
         setDiscountLedgerEntries(ledgerData.entries);
@@ -1005,7 +1008,8 @@ export const SalesPromotions: React.FC = () => {
     try {
       await fetch('/api/events/allocations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(updatedAlloc)
       });
       quickNotification('Stock Tracked', 'Recorded damages/returns successfully.', 'success');
@@ -1132,7 +1136,8 @@ export const SalesPromotions: React.FC = () => {
     try {
       const res = await fetch('/api/events/transactions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newTx)
       });
       const resData = await res.json().catch(() => ({}));

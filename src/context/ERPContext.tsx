@@ -146,7 +146,7 @@ interface ERPContextType {
   setMobileMenuOpen: (open: boolean) => void;
   quickNotification: (title: string, message: string, type?: 'alert' | 'success' | 'warning' | 'info') => void;
   isAuthenticated: boolean;
-  login: (email: string, pass: string, branchId?: string, overrideUser?: UserProfile) => Promise<boolean>;
+  login: (email: string, pass: string, branchId?: string, overrideUser?: UserProfile, authToken?: string) => Promise<boolean>;
   logout: () => void;
   refreshUsers: (userList?: UserProfile[]) => Promise<UserProfile[]>;
   resetUserPassword: (email: string, newPass: string, securityPin?: string) => Promise<boolean>;
@@ -654,7 +654,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchRecycleBin = async () => {
     try {
-      const res = await fetch('/api/recycle-bin', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
+      const res = await fetch('/api/recycle-bin', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.items)) {
         setRecycleBinItems(res.items);
       }
@@ -765,7 +765,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/branches', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(branchData)
       });
       const data = await res.json().catch(() => ({}));
@@ -797,7 +798,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/branches', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, ...updates })
       });
       const data = await res.json().catch(() => ({}));
@@ -844,7 +846,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch(
         `/api/branches?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', credentials: 'include', headers: authHeaders() }
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -932,7 +934,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const fetchJsonWithStatus = async (url: string, options?: RequestInit) => {
       try {
-        const r = await fetch(url, options);
+        const r = await fetch(url, { credentials: 'include', ...(options || {}) });
         const data = await r.json().catch(() => ({ success: false }));
         return { status: r.status, data };
       } catch {
@@ -947,7 +949,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const branchHeaders = authHeaders(bId ? { 'x-branch-id': bId } : undefined);
         const authOnlyHeaders = authHeaders();
 
-        if (!isAuthenticated || !sessionTokenRef.current || !user || !user.id || user.id.trim() === '') {
+        if (!isAuthenticated || !user || !user.id || user.id.trim() === '') {
           const [usersWrap, branchesWrap, suppliersWrap, salesTagsWrap] = await Promise.all([
             fetchJsonWithStatus('/api/users', { cache: 'no-store' }),
             fetchJsonWithStatus('/api/branches', { cache: 'no-store' }),
@@ -993,6 +995,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (typeof window !== 'undefined') {
             localStorage.removeItem('iskcon_erp_auth');
             localStorage.removeItem('iskcon_erp_user');
+            localStorage.removeItem('iskcon_erp_token');
           }
           return;
         }
@@ -1027,6 +1030,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (typeof window !== 'undefined') {
             localStorage.removeItem('iskcon_erp_auth');
             localStorage.removeItem('iskcon_erp_user');
+            localStorage.removeItem('iskcon_erp_token');
           }
           return;
         }
@@ -1142,6 +1146,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const q = eventId ? `?eventId=${encodeURIComponent(eventId)}` : '';
       const res = await fetch(`/api/events/allocations${q}`, {
+        credentials: 'include',
         headers: authHeaders(),
         cache: 'no-store',
       }).then(r => r.json());
@@ -1525,6 +1530,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/products', {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newProd)
       });
@@ -1566,6 +1572,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           
           fetch('/api/products', {
             method: 'PUT',
+            credentials: 'include',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ id, updates })
           })
@@ -1601,6 +1608,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch(`/api/products?id=${id}&deletedBy=${encodeURIComponent(user.name || 'Store Staff')}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
@@ -1631,6 +1639,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
       const res = await fetch(`/api/barcodes${branchQuery}`, {
+        credentials: 'include',
         headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
         cache: 'no-store',
       }).then(r => r.json());
@@ -1647,6 +1656,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
       const res = await fetch(`/api/audit${branchQuery}`, {
+        credentials: 'include',
         headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
         cache: 'no-store',
       }).then(r => r.json());
@@ -1700,6 +1710,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const response = await fetch('/api/inward', {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newNote)
       });
@@ -1772,6 +1783,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/inward', {
         method: 'PUT',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, ...updates, lastUpdatedBy: user.name })
       });
@@ -1827,6 +1839,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch(`/api/inward?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
         method: 'DELETE',
+        credentials: 'include',
         headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
@@ -1846,7 +1859,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshSuppliers = async (): Promise<Supplier[]> => {
     try {
-      const res = await fetch('/api/suppliers', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
+      const res = await fetch('/api/suppliers', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json());
       if (res.success && Array.isArray(res.suppliers)) {
         setSuppliers(res.suppliers);
         return res.suppliers;
@@ -1862,6 +1875,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
       const res = await fetch(`/api/products${branchQuery}`, {
+        credentials: 'include',
         headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
         cache: 'no-store',
       }).then(r => r.json());
@@ -1884,6 +1898,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const bId = currentBranch?.id;
       const branchQuery = bId ? `?branchId=${encodeURIComponent(bId)}` : '';
       const res = await fetch(`/api/batches${branchQuery}`, {
+        credentials: 'include',
         headers: authHeaders(bId ? { 'x-branch-id': bId } : undefined),
         cache: 'no-store',
       }).then(r => r.json());
@@ -1904,6 +1919,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/batches', {
         method: 'PUT',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id: batchId, ...updates })
       });
@@ -2073,6 +2089,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/orders', {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newOrder)
       });
@@ -2187,7 +2204,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/events', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, updates })
       });
       const data = await res.json().catch(() => ({}));
@@ -2209,7 +2227,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEvents(prev => prev.filter(evt => String(evt.id) !== String(id)));
     try {
       const res = await fetch(`/api/events?id=${id}&deletedBy=${encodeURIComponent(user?.name || 'Store Staff')}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        credentials: 'include',
+        headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
@@ -2679,7 +2699,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newUser)
       });
       const data = await res.json().catch(() => ({}));
@@ -2718,7 +2739,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/users', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, ...updates })
       });
       const data = await res.json().catch(() => ({}));
@@ -2772,7 +2794,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch(
         `/api/users?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user.name || 'Administrator')}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', credentials: 'include', headers: authHeaders() }
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -2811,7 +2833,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const response = await fetch('/api/recycle-bin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action: 'restore', type, id }),
       });
       const res = await response.json().catch(() => ({}));
@@ -2833,16 +2856,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           tagRes,
           ordRes,
         ] = await Promise.all([
-          fetch(`/api/products${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/users', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/inward${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/events${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/zones${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/suppliers', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/branches', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/categories', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch('/api/sales-tags', { headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
-          fetch(`/api/orders${branchQuery}`, { headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/products${branchQuery}`, { credentials: 'include', headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/users', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/inward${branchQuery}`, { credentials: 'include', headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/events${branchQuery}`, { credentials: 'include', headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/zones${branchQuery}`, { credentials: 'include', headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/suppliers', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/branches', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/categories', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch('/api/sales-tags', { credentials: 'include', headers: authHeaders(), cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
+          fetch(`/api/orders${branchQuery}`, { credentials: 'include', headers: branchHeaders, cache: 'no-store' }).then(r => r.json()).catch(() => ({ success: false })),
           fetchRecycleBin(),
         ]);
 
@@ -2880,6 +2903,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const response = await fetch(`/api/recycle-bin?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
+        credentials: 'include',
+        headers: authHeaders(),
       });
       const res = await response.json().catch(() => ({}));
 
@@ -2908,7 +2933,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const response = await fetch('/api/recycle-bin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action: 'empty', type }),
       });
       const res = await response.json().catch(() => ({}));
@@ -2964,6 +2990,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // POST Stock movement to server
     fetch('/api/audit', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ ...mov, isMovement: true, movementType: mov.type, qtyDelta: Number(qty) })
     }).catch(e => console.warn('Could not post stock movement:', e));
@@ -3018,7 +3045,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // POST Stock movement to server
     fetch('/api/audit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ ...mov, isMovement: true, movementType: mov.type, qtyDelta: Number(qtyDelta) })
     }).catch(e => console.warn('Could not post stock movement:', e));
 
@@ -3058,14 +3086,22 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return users;
   };
 
-  const login = async (email: string, pass: string, selectedBranchId?: string, overrideUser?: UserProfile): Promise<boolean> => {
+  const login = async (email: string, pass: string, selectedBranchId?: string, overrideUser?: UserProfile, authToken?: string): Promise<boolean> => {
     const cleanEmail = email.trim().toLowerCase();
     let foundUser: UserProfile | undefined = overrideUser;
 
-    if (!foundUser) {
+    if (typeof authToken === 'string' && authToken) {
+      sessionTokenRef.current = authToken;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('iskcon_erp_token', authToken);
+      }
+    }
+
+    if (!foundUser || (!sessionTokenRef.current && pass)) {
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail, password: pass }),
         });
@@ -3142,7 +3178,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       fetch('/api/audit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(logData),
       }).catch(e => console.warn(e));
 
@@ -3234,12 +3271,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       fetch('/api/audit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(logData),
       }).catch(e => console.warn(e));
     }
 
-    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
 
     sessionTokenRef.current = null;
     setIsAuthenticated(false);

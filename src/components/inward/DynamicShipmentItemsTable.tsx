@@ -144,6 +144,7 @@ const SkuSearchLookup: React.FC<SkuSearchLookupProps> = ({
           ? getAuthHeaders(branchId ? { 'x-branch-id': branchId } : undefined)
           : undefined;
         const res = await fetch(`/api/products?limit=5${qParam}${bParam}`, {
+          credentials: 'include',
           headers,
           cache: 'no-store',
         }).then(r => r.json());

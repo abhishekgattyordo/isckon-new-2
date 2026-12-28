@@ -22,7 +22,7 @@ import {
 } from '../../lib/exportUtils';
 
 export const StallMemberLedgerPage: React.FC = () => {
-  const { events, setActiveModule } = useERP();
+  const { events, setActiveModule, getAuthHeaders } = useERP();
   const [discountLedgerEntries, setDiscountLedgerEntries] = useState<any[]>([]);
   const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
   const [ledgerEventFilter, setLedgerEventFilter] = useState('all');
@@ -32,7 +32,7 @@ export const StallMemberLedgerPage: React.FC = () => {
   const [selectedLedgerMemberId, setSelectedLedgerMemberId] = useState<string>('');
 
   useEffect(() => {
-    fetch('/api/events/discount-ledger')
+    fetch('/api/events/discount-ledger', { credentials: 'include', headers: getAuthHeaders(), cache: 'no-store' })
       .then(r => r.json())
       .then(data => {
         if (data.success && Array.isArray(data.entries)) {
@@ -40,7 +40,7 @@ export const StallMemberLedgerPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [getAuthHeaders]);
 
   // Filter entries based on search query, event filter, manager filter, and category filter
   const filteredEntries = discountLedgerEntries.filter(entry => {
