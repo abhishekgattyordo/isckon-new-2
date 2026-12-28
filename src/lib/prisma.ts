@@ -47,15 +47,9 @@ function applySafePoolParams(rawUrl?: string): string | undefined {
   if (!rawUrl || !isValidPostgresUrl(rawUrl)) return rawUrl;
   try {
     const parsed = new URL(rawUrl);
-    if (!parsed.searchParams.has('connection_limit')) {
-      parsed.searchParams.set('connection_limit', '3');
-    }
-    if (!parsed.searchParams.has('pool_timeout')) {
-      parsed.searchParams.set('pool_timeout', '30');
-    }
-    if (!parsed.searchParams.has('connect_timeout')) {
-      parsed.searchParams.set('connect_timeout', '15');
-    }
+    parsed.searchParams.set('connection_limit', '1');
+    parsed.searchParams.set('pool_timeout', '10');
+    parsed.searchParams.set('connect_timeout', '10');
     if (
       parsed.hostname.includes('pooler.supabase.com') &&
       parsed.port === '6543' &&
