@@ -315,9 +315,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeFetchIdRef = React.useRef<number>(0);
   const hasSyncedUsersFromServerRef = React.useRef<boolean>(false);
   const sessionTokenRef = React.useRef<string | null>(null);
+  if (typeof window !== 'undefined' && sessionTokenRef.current === null) {
+    sessionTokenRef.current = localStorage.getItem('iskcon_erp_token');
+  }
 
   const authHeaders = React.useCallback((extra?: Record<string, string>): Record<string, string> => {
     const headers: Record<string, string> = { ...(extra || {}) };
+    if (!sessionTokenRef.current && typeof window !== 'undefined') {
+      sessionTokenRef.current = localStorage.getItem('iskcon_erp_token');
+    }
     if (sessionTokenRef.current) {
       headers['Authorization'] = `Bearer ${sessionTokenRef.current}`;
     }
@@ -3064,6 +3070,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         if (typeof data.token === 'string' && data.token) {
           sessionTokenRef.current = data.token;
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('iskcon_erp_token', data.token);
+          }
         }
         foundUser = data.user;
       } catch (e: any) {
@@ -3232,6 +3241,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (typeof window !== 'undefined') {
       localStorage.removeItem('iskcon_erp_auth');
       localStorage.removeItem('iskcon_erp_user');
+      localStorage.removeItem('iskcon_erp_token');
     }
     quickNotification('Logged Out', 'You have been safely signed out of the ERP system.', 'info');
   };
