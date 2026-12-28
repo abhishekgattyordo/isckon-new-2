@@ -3,42 +3,10 @@ import { requireDatabase, handlePrismaError, isDbUnreachableError } from '../pri
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 const ZONE_SEQUENCE_KEY = 'warehouse_zone';
-let zoneSchemaEnsured = false;
+let zoneSchemaEnsured = true;
 
 export async function ensureZoneSchema(): Promise<void> {
-  if (zoneSchemaEnsured) return;
-  const db = requireDatabase();
-  try {
-    await db.$executeRawUnsafe(
-      'ALTER TABLE warehouse_zones ADD COLUMN IF NOT EXISTS warehouse_name TEXT'
-    ).catch(() => {});
-    await db.$executeRawUnsafe(
-      "ALTER TABLE warehouse_zones ADD COLUMN IF NOT EXISTS temp_type TEXT DEFAULT 'ambient'"
-    ).catch(() => {});
-    await db.$executeRawUnsafe(
-      'ALTER TABLE warehouse_zones ADD COLUMN IF NOT EXISTS aisles_count INTEGER DEFAULT 4'
-    ).catch(() => {});
-    await db.$executeRawUnsafe(
-      'ALTER TABLE warehouse_zones ADD COLUMN IF NOT EXISTS shelves_per_aisle INTEGER DEFAULT 4'
-    ).catch(() => {});
-    await db.$executeRawUnsafe(
-      'ALTER TABLE warehouse_zones ADD COLUMN IF NOT EXISTS location TEXT'
-    ).catch(() => {});
-    await db.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS code_sequences (
-        key TEXT PRIMARY KEY,
-        last_number INTEGER NOT NULL DEFAULT 0,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    await ensureRecycleBinSchema(db);
-    zoneSchemaEnsured = true;
-  } catch (err) {
-    if (isDbUnreachableError(err)) {
-      handlePrismaError('ensureZoneSchema', err);
-    }
-    zoneSchemaEnsured = true;
-  }
+  // Non-blocking no-op
 }
 
 export function extractZoneSequenceNumber(code?: string | null): number {

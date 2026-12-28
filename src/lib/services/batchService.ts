@@ -3,29 +3,14 @@ import { InventoryBatch, StockMovement } from '../../types';
 import { findZoneForReference } from '../warehouseUtils';
 import { mapPrismaZone } from './zoneService';
 
-let batchSchemaEnsured = false;
+let batchSchemaEnsured = true;
 
 export function isGlobalBranchFilter(branchId?: string | null): boolean {
   return !branchId || branchId === '*' || branchId === 'all-branches' || branchId === 'all' || branchId === 'branch-all';
 }
 
 export async function ensureBatchSchema(client?: any): Promise<void> {
-  if (batchSchemaEnsured) return;
-  const db = client || requireDatabase();
-  try {
-    await db.$executeRawUnsafe(
-      'ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS warehouse_zone TEXT'
-    ).catch(() => {});
-    await db.$executeRawUnsafe(
-      'CREATE INDEX IF NOT EXISTS inventory_batches_sku_warehouse_zone_idx ON inventory_batches (sku, warehouse_zone)'
-    ).catch(() => {});
-    batchSchemaEnsured = true;
-  } catch (e) {
-    if (isDbUnreachableError(e)) {
-      handlePrismaError('ensureBatchSchema', e);
-    }
-    batchSchemaEnsured = true;
-  }
+  // Non-blocking no-op
 }
 
 function mapBatchRecord(b: any): InventoryBatch {

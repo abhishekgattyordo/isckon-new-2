@@ -5,42 +5,10 @@ import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 export type PublicUserProfile = Omit<UserProfile, 'password'>;
 
-let userSchemaChecked = false;
+let userSchemaChecked = true;
 
 async function ensureUserSchema(): Promise<void> {
-  if (userSchemaChecked) return;
-  const db = requireDatabase();
-  try {
-    await db.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS users (
-        id VARCHAR(64) PRIMARY KEY,
-        name VARCHAR(255) NOT NULL,
-        email VARCHAR(255) UNIQUE NOT NULL,
-        role VARCHAR(64) NOT NULL,
-        avatar TEXT,
-        branch VARCHAR(255),
-        branch_id VARCHAR(255),
-        accessible_branch_ids TEXT[] DEFAULT '{}',
-        shift VARCHAR(64),
-        is_active BOOLEAN DEFAULT TRUE,
-        permissions TEXT[] DEFAULT '{}',
-        password VARCHAR(255) NOT NULL,
-        is_deleted BOOLEAN DEFAULT FALSE,
-        deleted_at TIMESTAMP WITH TIME ZONE,
-        deleted_by VARCHAR(255),
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-    await db.$executeRawUnsafe('ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id VARCHAR(255)').catch(() => {});
-    await db.$executeRawUnsafe("ALTER TABLE users ADD COLUMN IF NOT EXISTS accessible_branch_ids TEXT[] DEFAULT '{}'").catch(() => {});
-    userSchemaChecked = true;
-  } catch (err) {
-    if (isDbUnreachableError(err)) {
-      handlePrismaError('ensureUserSchema', err);
-    }
-    userSchemaChecked = true;
-  }
+  // Non-blocking no-op to prevent connection pool exhaustion
 }
 
 function resolveUserBranchId(u: { branch?: string | null; branchId?: string | null; role?: string }): string {

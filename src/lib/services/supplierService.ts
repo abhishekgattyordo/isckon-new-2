@@ -2,7 +2,7 @@ import { requireDatabase, isDbUnreachableError, handlePrismaError } from '../pri
 import { Supplier, SupplierPaymentTerms } from '../../types';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
-let supplierSchemaEnsured = false;
+let supplierSchemaEnsured = true;
 
 export function normalizeSupplierName(name?: string | null): string {
   return (name || '')
@@ -78,43 +78,7 @@ export function findMatchingSupplier(
 }
 
 export async function ensureSupplierSchema(): Promise<void> {
-  if (supplierSchemaEnsured) return;
-  const db = requireDatabase();
-  try {
-    await db.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS suppliers (
-        id TEXT PRIMARY KEY,
-        code TEXT UNIQUE NOT NULL,
-        name TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT 'General Merchandise',
-        contact_person TEXT NOT NULL DEFAULT '',
-        phone TEXT NOT NULL DEFAULT '',
-        email TEXT NOT NULL DEFAULT '',
-        address TEXT,
-        city TEXT,
-        state TEXT,
-        pincode TEXT,
-        gstin TEXT,
-        pan TEXT,
-        payment_terms TEXT NOT NULL DEFAULT 'Net 30',
-        rating INTEGER NOT NULL DEFAULT 5,
-        status TEXT NOT NULL DEFAULT 'active',
-        bank_name TEXT,
-        bank_account_no TEXT,
-        bank_ifsc TEXT,
-        notes TEXT,
-        branch_id TEXT,
-        branch_name TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    supplierSchemaEnsured = true;
-  } catch (e) {
-    if (isDbUnreachableError(e)) {
-      handlePrismaError('ensureSupplierSchema', e);
-    }
-    supplierSchemaEnsured = true;
-  }
+  // Non-blocking no-op
 }
 
 export function mapPrismaSupplier(s: any): Supplier {

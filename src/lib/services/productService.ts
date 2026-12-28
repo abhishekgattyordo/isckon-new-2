@@ -7,31 +7,10 @@ import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
 import { mapPrismaZone } from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
 
-let productSchemaEnsured = false;
+let productSchemaEnsured = true;
 
 export async function ensureProductSchema(): Promise<void> {
-  if (productSchemaEnsured) return;
-  const db = requireDatabase();
-  try {
-    const statements = [
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_id VARCHAR(255)',
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS branch_name VARCHAR(255)',
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS subcategory VARCHAR(255)',
-      "ALTER TABLE products ADD COLUMN IF NOT EXISTS unit VARCHAR(64) DEFAULT 'PCS'",
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS tax_rate DOUBLE PRECISION DEFAULT 5',
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(64)',
-      'ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_id VARCHAR(255)',
-    ];
-    for (const stmt of statements) {
-      await db.$executeRawUnsafe(stmt).catch(() => {});
-    }
-    productSchemaEnsured = true;
-  } catch (e) {
-    if (isDbUnreachableError(e)) {
-      handlePrismaError('ensureProductSchema', e);
-    }
-    productSchemaEnsured = true;
-  }
+  // Non-blocking no-op to prevent connection pool exhaustion
 }
 
 export interface ProductQueryOptions {
