@@ -87,23 +87,39 @@ model Supplier {
 }
 
 model WarehouseZone {
-  id                      String  @id
-  code                    String  @unique
+  id                      String          @id
+  code                    String          @unique
   name                    String
   description             String?
-  capacityLimit           Int     @default(1000) @map("capacity_limit")
-  currentOccupancyPercent Int     @default(0) @map("current_occupancy_percent")
-  managerInCharge         String? @map("manager_in_charge")
-  securityLevel           String? @default("Standard") @map("security_level")
-  warehouseName           String? @map("warehouse_name")
-  tempType                String? @default("ambient") @map("temp_type")
-  aislesCount             Int?    @default(4) @map("aisles_count")
-  shelvesPerAisle         Int?    @default(4) @map("shelves_per_aisle")
+  capacityLimit           Int             @default(1000) @map("capacity_limit")
+  currentOccupancyPercent Int             @default(0) @map("current_occupancy_percent")
+  managerInCharge         String?         @map("manager_in_charge")
+  securityLevel           String?         @default("Standard") @map("security_level")
+  warehouseName           String?         @map("warehouse_name")
+  tempType                String?         @default("ambient") @map("temp_type")
+  aislesCount             Int?            @default(4) @map("aisles_count")
+  shelvesPerAisle         Int?            @default(4) @map("shelves_per_aisle")
   location                String?
-  branchId                String? @map("branch_id")
-  branchName              String? @map("branch_name")
+  branchId                String?         @map("branch_id")
+  branchName              String?         @map("branch_name")
+  racks                   WarehouseRack[]
 
   @@map("warehouse_zones")
+}
+
+model WarehouseRack {
+  id          String        @id
+  warehouseId String        @map("warehouse_id")
+  name        String
+  code        String
+  description String?
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @default(now()) @updatedAt @map("updated_at")
+  warehouse   WarehouseZone @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([warehouseId, code])
+  @@index([warehouseId])
+  @@map("warehouse_racks")
 }
 
 model CodeSequence {
@@ -460,3 +476,92 @@ model RecycleBin {
   @@map("recycle_bin")
 }
 
+model BranchTransfer {
+  id                    String               @id
+  transferNumber        String               @unique @map("transfer_number")
+  sourceBranchId        String               @map("source_branch_id")
+  sourceBranchName      String               @map("source_branch_name")
+  destinationBranchId   String               @map("destination_branch_id")
+  destinationBranchName String               @map("destination_branch_name")
+  transferDate          String               @map("transfer_date")
+  status                String               @default("Pending")
+  remarks               String?
+  rejectionReason       String?              @map("rejection_reason")
+  totalProducts         Int                  @default(0) @map("total_products")
+  totalQuantity         Int                  @default(0) @map("total_quantity")
+  totalDispatchedQty    Int                  @default(0) @map("total_dispatched_qty")
+  totalReceivedQty      Int                  @default(0) @map("total_received_qty")
+  createdById           String?              @map("created_by_id")
+  createdByName         String               @map("created_by_name")
+  createdByRole         String?              @map("created_by_role")
+  approvedById          String?              @map("approved_by_id")
+  approvedByName        String?              @map("approved_by_name")
+  approvedAt            DateTime?            @map("approved_at")
+  rejectedById          String?              @map("rejected_by_id")
+  rejectedByName        String?              @map("rejected_by_name")
+  rejectedAt            DateTime?            @map("rejected_at")
+  dispatchedById        String?              @map("dispatched_by_id")
+  dispatchedByName      String?              @map("dispatched_by_name")
+  dispatchedAt          DateTime?            @map("dispatched_at")
+  receivedById          String?              @map("received_by_id")
+  receivedByName        String?              @map("received_by_name")
+  receivedAt            DateTime?            @map("received_at")
+  cancelledById         String?              @map("cancelled_by_id")
+  cancelledByName       String?              @map("cancelled_by_name")
+  cancelledAt           DateTime?            @map("cancelled_at")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @default(now()) @updatedAt @map("updated_at")
+  items                 BranchTransferItem[]
+  logs                  BranchTransferLog[]
+
+  @@index([sourceBranchId, status])
+  @@index([destinationBranchId, status])
+  @@index([transferDate])
+  @@map("branch_transfers")
+}
+
+model BranchTransferItem {
+  id                 String         @id
+  transferId         String         @map("transfer_id")
+  productId          String         @map("product_id")
+  sku                String
+  productName        String         @map("product_name")
+  category           String?
+  unit               String?        @default("PCS")
+  sourceBatchId      String         @map("source_batch_id")
+  batchNo            String         @map("batch_no")
+  sourceZone         String?        @map("source_zone")
+  grnNumber          String?        @map("grn_number")
+  availableQty       Int            @map("available_qty")
+  transferQty        Int            @map("transfer_qty")
+  dispatchedQty      Int            @default(0) @map("dispatched_qty")
+  receivedQty        Int            @default(0) @map("received_qty")
+  costPrice          Float          @default(0) @map("cost_price")
+  sellingPrice       Float          @default(0) @map("selling_price")
+  destinationBatchId String?        @map("destination_batch_id")
+  destinationZone    String?        @map("destination_zone")
+  remarks            String?
+  transfer           BranchTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+
+  @@index([transferId])
+  @@index([sku])
+  @@map("branch_transfer_items")
+}
+
+model BranchTransferLog {
+  id            String         @id
+  transferId    String         @map("transfer_id")
+  action        String
+  fromStatus    String?        @map("from_status")
+  toStatus      String         @map("to_status")
+  actorId       String?        @map("actor_id")
+  actorName     String         @map("actor_name")
+  actorRole     String?        @map("actor_role")
+  actorBranchId String?        @map("actor_branch_id")
+  notes         String?
+  createdAt     DateTime       @default(now()) @map("created_at")
+  transfer      BranchTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+
+  @@index([transferId, createdAt])
+  @@map("branch_transfer_logs")
+}

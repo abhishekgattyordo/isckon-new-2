@@ -1,13 +1,13 @@
 import { requireDatabase, handlePrismaError } from '../prisma';
 import { AuditLog, StockMovement } from '../../types';
-import { isGlobalBranchFilter } from './batchService';
+import { isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
 
 export async function getAuditLogs(branchId?: string): Promise<AuditLog[]> {
   try {
     const db = requireDatabase();
     const whereClause: any = {};
     if (!isGlobalBranchFilter(branchId)) {
-      whereClause.branchId = branchId;
+      whereClause.OR = buildBranchMatchFilter(branchId);
     }
 
     const logs = await db.auditLog.findMany({
@@ -78,7 +78,7 @@ export async function getStockMovements(branchId?: string): Promise<StockMovemen
     const db = requireDatabase();
     const whereClause: any = {};
     if (!isGlobalBranchFilter(branchId)) {
-      whereClause.branchId = branchId;
+      whereClause.OR = buildBranchMatchFilter(branchId);
     }
 
     const movements = await db.stockMovement.findMany({

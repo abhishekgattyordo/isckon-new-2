@@ -2,32 +2,30 @@
 
 import React, { useState, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
-import { WarehouseZone } from '../../types';
+import { WarehouseRack, WarehouseZone } from '../../types';
 import { calculateOverallOccupancy, isProductInZone } from '../../lib/warehouseUtils';
+import { isSuperAdmin, isBranchAdmin } from '../../lib/authUtils';
 import {
   Warehouse,
   Plus,
   Search,
-  Filter,
   Layers,
   Thermometer,
-  ShieldCheck,
   Building2,
-  User,
   Package,
   Boxes,
   Edit2,
   Trash2,
   CheckCircle2,
   AlertTriangle,
-  Info,
   MapPin,
-  ArrowUpDown,
   Lock,
-  Flame,
   Snowflake,
-  Sparkles,
-  X
+  X,
+  Eye,
+  ArrowLeft,
+  Grid3X3,
+  Check
 } from 'lucide-react';
 
 const STORAGE_TYPES = [
@@ -71,7 +69,26 @@ const PRESET_WAREHOUSES = [
 ];
 
 export const WarehouseZoneManagement: React.FC = () => {
-  const { zones, fetchNextZoneCode, addZone, updateZone, deleteZone, products, batches, users, quickNotification } = useERP();
+  const {
+    zones,
+    fetchNextZoneCode,
+    addZone,
+    updateZone,
+    deleteZone,
+    addWarehouseRack,
+    updateWarehouseRack,
+    deleteWarehouseRack,
+    products,
+    batches,
+    users,
+    user,
+    quickNotification
+  } = useERP();
+
+  const canManageWarehouses =
+    isSuperAdmin(user) ||
+    isBranchAdmin(user) ||
+    (user?.role || '').toLowerCase().trim() === 'warehouse manager';
 
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -79,14 +96,30 @@ export const WarehouseZoneManagement: React.FC = () => {
   const [selectedTypeFilter, setSelectedTypeFilter] = useState('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('table');
 
-  // Modal States
+  // Modal & Details States
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isLoadingNextCode, setIsLoadingNextCode] = useState(false);
   const [nextCodeError, setNextCodeError] = useState<string | null>(null);
   const [isSubmittingZone, setIsSubmittingZone] = useState(false);
   const [editingZone, setEditingZone] = useState<WarehouseZone | null>(null);
   const [deletingZone, setDeletingZone] = useState<WarehouseZone | null>(null);
-  const [inspectingZone, setInspectingZone] = useState<WarehouseZone | null>(null);
+  const [inspectingZoneId, setInspectingZoneId] = useState<string | null>(null);
+
+  const inspectingZone = useMemo(
+    () => (inspectingZoneId ? zones.find(z => z.id === inspectingZoneId) || null : null),
+    [zones, inspectingZoneId]
+  );
+
+  // Racks Draft State inside Create Warehouse Modal
+  const [draftRacks, setDraftRacks] = useState<Array<{ tempId: string; name: string; code: string; description: string }>>([]);
+
+  // Rack Management States inside Warehouse Details View
+  const [isAddingRackInDetails, setIsAddingRackInDetails] = useState(false);
+  const [newRackForm, setNewRackForm] = useState({ name: '', code: '', description: '' });
+  const [editingRack, setEditingRack] = useState<WarehouseRack | null>(null);
+  const [editRackForm, setEditRackForm] = useState({ name: '', code: '', description: '' });
+  const [deletingRack, setDeletingRack] = useState<WarehouseRack | null>(null);
+  const [isSubmittingRack, setIsSubmittingRack] = useState(false);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -173,9 +206,61 @@ export const WarehouseZoneManagement: React.FC = () => {
       location: 'Ground Floor, North Wing',
       description: 'Standard pallet and shelving storage for devotional goods.'
     });
+    setDraftRacks([]);
     setIsAddModalOpen(true);
     await loadNextZoneCode();
   };
+
+  // Draft Rack Helpers for Create Warehouse Form
+  const handleAddDraftRack = () => {
+    setDraftRacks(prev => {
+      const nextNum = prev.length + 1;
+      const padded = String(nextNum).padStart(2, '0');
+      let candidateCode = `RACK-${padded}`;
+      const existingCodes = new Set(prev.map(r => r.code.trim().toUpperCase()));
+      let counter = nextNum;
+      while (existingCodes.has(candidateCode)) {
+        counter += 1;
+        candidateCode = `RACK-${String(counter).padStart(2, '0')}`;
+      }
+      return [
+        ...prev,
+        {
+          tempId: `draft-rack-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          name: `Rack ${String(counter).padStart(2, '0')}`,
+          code: candidateCode,
+          description: '',
+        },
+      ];
+    });
+  };
+
+  const handleUpdateDraftRack = (tempId: string, field: 'name' | 'code' | 'description', value: string) => {
+    setDraftRacks(prev =>
+      prev.map(r =>
+        r.tempId === tempId
+          ? { ...r, [field]: field === 'code' ? value.toUpperCase() : value }
+          : r
+      )
+    );
+  };
+
+  const handleRemoveDraftRack = (tempId: string) => {
+    setDraftRacks(prev => prev.filter(r => r.tempId !== tempId));
+  };
+
+  const duplicateDraftRackCodes = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of draftRacks) {
+      const c = r.code.trim().toUpperCase();
+      if (c) counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [c, cnt] of counts.entries()) {
+      if (cnt > 1) dups.add(c);
+    }
+    return dups;
+  }, [draftRacks]);
 
   // Open Edit Modal
   const handleOpenEdit = (zone: WarehouseZone) => {
@@ -195,14 +280,41 @@ export const WarehouseZoneManagement: React.FC = () => {
     });
   };
 
-  // Submit Add Zone
+  // Submit Add Zone (+ Racks atomically)
   const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingZone || isLoadingNextCode) return;
 
     if (!formData.name.trim()) {
-      quickNotification('Missing Fields', 'Please provide a valid zone title / section name.', 'alert');
+      quickNotification('Missing Fields', 'Please provide a valid warehouse / zone name.', 'alert');
       return;
+    }
+
+    // Validate draft racks
+    const seenRackCodes = new Set<string>();
+    const preparedRacks: Array<{ name: string; code: string; description?: string }> = [];
+    for (let i = 0; i < draftRacks.length; i++) {
+      const r = draftRacks[i];
+      const rName = r.name.trim();
+      const rCode = r.code.trim().toUpperCase();
+      if (!rName) {
+        quickNotification('Incomplete Rack', `Rack #${i + 1} is missing a Rack Name.`, 'alert');
+        return;
+      }
+      if (!rCode) {
+        quickNotification('Incomplete Rack', `Rack "${rName}" is missing a Rack Code.`, 'alert');
+        return;
+      }
+      if (seenRackCodes.has(rCode)) {
+        quickNotification('Duplicate Rack Code', `Rack Code "${rCode}" is duplicated. Each rack code must be unique within the warehouse.`, 'alert');
+        return;
+      }
+      seenRackCodes.add(rCode);
+      preparedRacks.push({
+        name: rName,
+        code: rCode,
+        description: r.description.trim() || undefined,
+      });
     }
 
     const finalWarehouse =
@@ -221,11 +333,13 @@ export const WarehouseZoneManagement: React.FC = () => {
       aislesCount: Number(formData.aislesCount) || 4,
       shelvesPerAisle: Number(formData.shelvesPerAisle) || 4,
       location: formData.location.trim(),
-      description: formData.description.trim()
+      description: formData.description.trim(),
+      racks: preparedRacks,
     });
     setIsSubmittingZone(false);
 
     if (created) {
+      setDraftRacks([]);
       setIsAddModalOpen(false);
     }
   };
@@ -269,9 +383,95 @@ export const WarehouseZoneManagement: React.FC = () => {
   const handleConfirmDelete = async () => {
     if (!deletingZone || isSubmittingZone) return;
     setIsSubmittingZone(true);
-    await deleteZone(deletingZone.id);
+    const deleted = await deleteZone(deletingZone.id);
     setIsSubmittingZone(false);
+    if (deleted && inspectingZoneId === deletingZone.id) {
+      setInspectingZoneId(null);
+    }
     setDeletingZone(null);
+  };
+
+  // Rack CRUD Handlers inside Warehouse Details View
+  const handleOpenAddRackInDetails = () => {
+    const existingRacks = inspectingZone?.racks || [];
+    const nextNum = existingRacks.length + 1;
+    let candidateCode = `RACK-${String(nextNum).padStart(2, '0')}`;
+    const existingCodes = new Set(existingRacks.map(r => r.code.trim().toUpperCase()));
+    let counter = nextNum;
+    while (existingCodes.has(candidateCode)) {
+      counter += 1;
+      candidateCode = `RACK-${String(counter).padStart(2, '0')}`;
+    }
+    setNewRackForm({
+      name: `Rack ${String(counter).padStart(2, '0')}`,
+      code: candidateCode,
+      description: '',
+    });
+    setEditingRack(null);
+    setIsAddingRackInDetails(true);
+  };
+
+  const handleSaveNewRackInDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectingZone || isSubmittingRack) return;
+    const cleanName = newRackForm.name.trim();
+    const cleanCode = newRackForm.code.trim().toUpperCase();
+    if (!cleanName || !cleanCode) {
+      quickNotification('Missing Fields', 'Both Rack Name and Rack Code are required.', 'alert');
+      return;
+    }
+    setIsSubmittingRack(true);
+    const created = await addWarehouseRack(inspectingZone.id, {
+      name: cleanName,
+      code: cleanCode,
+      description: newRackForm.description.trim() || undefined,
+    });
+    setIsSubmittingRack(false);
+    if (created) {
+      setIsAddingRackInDetails(false);
+      setNewRackForm({ name: '', code: '', description: '' });
+    }
+  };
+
+  const handleStartEditRack = (rack: WarehouseRack) => {
+    setIsAddingRackInDetails(false);
+    setEditingRack(rack);
+    setEditRackForm({
+      name: rack.name,
+      code: rack.code,
+      description: rack.description || '',
+    });
+  };
+
+  const handleSaveEditRack = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRack || isSubmittingRack) return;
+    const cleanName = editRackForm.name.trim();
+    const cleanCode = editRackForm.code.trim().toUpperCase();
+    if (!cleanName || !cleanCode) {
+      quickNotification('Missing Fields', 'Both Rack Name and Rack Code are required.', 'alert');
+      return;
+    }
+    setIsSubmittingRack(true);
+    const updated = await updateWarehouseRack(editingRack.id, {
+      name: cleanName,
+      code: cleanCode,
+      description: editRackForm.description.trim(),
+    });
+    setIsSubmittingRack(false);
+    if (updated) {
+      setEditingRack(null);
+    }
+  };
+
+  const handleConfirmDeleteRack = async () => {
+    if (!inspectingZone || !deletingRack || isSubmittingRack) return;
+    setIsSubmittingRack(true);
+    const ok = await deleteWarehouseRack(inspectingZone.id, deletingRack.id);
+    setIsSubmittingRack(false);
+    if (ok) {
+      setDeletingRack(null);
+    }
   };
 
   // Total summary metrics synced with individual zone rows
@@ -282,6 +482,345 @@ export const WarehouseZoneManagement: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* WAREHOUSE DETAILS VIEW */}
+      {inspectingZone ? (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          {(() => {
+            const stats = zoneStats[inspectingZone.id] || { productCount: 0, totalUnits: 0, occupancyPercent: 0 };
+            const typeConfig = STORAGE_TYPES.find(t => t.id === inspectingZone.tempType) || STORAGE_TYPES[0];
+            const TypeIcon = typeConfig.icon;
+            const zoneRacks = inspectingZone.racks || [];
+
+            return (
+              <>
+                {/* Top Navigation & Warehouse Header */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 shadow-xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectingZoneId(null);
+                        setIsAddingRackInDetails(false);
+                        setEditingRack(null);
+                      }}
+                      className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 transition-colors cursor-pointer self-start"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back to Warehouses</span>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      {canManageWarehouses && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(inspectingZone)}
+                            className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-700 dark:text-slate-200 hover:text-amber-700 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Edit Warehouse</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleOpenAddRackInDetails}
+                            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm shadow-amber-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Rack</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-black px-2.5 py-1 rounded-md bg-slate-900 text-white dark:bg-slate-800 dark:text-amber-400">
+                          {inspectingZone.code}
+                        </span>
+                        <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border flex items-center gap-1 ${typeConfig.badgeColor}`}>
+                          <TypeIcon className="w-3.5 h-3.5" />
+                          <span>{typeConfig.label}</span>
+                        </span>
+                        {inspectingZone.branchName && (
+                          <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                            {inspectingZone.branchName}
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white">
+                        {inspectingZone.name}
+                      </h2>
+                      <p className="text-xs text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{inspectingZone.warehouseName || 'Main Temple Store'}</span>
+                        {inspectingZone.location && (
+                          <>
+                            <span className="text-slate-300 dark:text-slate-700">•</span>
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="text-slate-500 dark:text-slate-400 font-normal">{inspectingZone.location}</span>
+                          </>
+                        )}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
+                        {inspectingZone.description || 'No operational description provided.'}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 shrink-0">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+                        <span className="text-[10px] font-mono uppercase text-slate-400 block">Supervisor</span>
+                        <span className="text-xs font-bold text-slate-900 dark:text-white mt-0.5 block">{inspectingZone.manager}</span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+                        <span className="text-[10px] font-mono uppercase text-slate-400 block">Occupancy</span>
+                        <span className="text-xs font-bold font-mono text-slate-900 dark:text-white mt-0.5 block">
+                          {stats.totalUnits.toLocaleString()} / {inspectingZone.capacity.toLocaleString()} ({stats.occupancyPercent}%)
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 col-span-2 sm:col-span-1">
+                        <span className="text-[10px] font-mono uppercase text-amber-700 dark:text-amber-400 block">Configured Racks</span>
+                        <span className="text-sm font-black font-mono text-amber-900 dark:text-amber-200 mt-0.5 block">
+                          {zoneRacks.length} {zoneRacks.length === 1 ? 'Rack' : 'Racks'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* RACKS MANAGEMENT SECTION IN WAREHOUSE DETAILS */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 shadow-xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center border border-amber-500/20">
+                        <Grid3X3 className="w-4.5 h-4.5" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                          Warehouse Racks ({zoneRacks.length})
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          Manage storage racks, unique rack codes, and shelf descriptions inside {inspectingZone.name}.
+                        </p>
+                      </div>
+                    </div>
+
+                    {canManageWarehouses && !isAddingRackInDetails && (
+                      <button
+                        type="button"
+                        onClick={handleOpenAddRackInDetails}
+                        className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Rack</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Inline Add Rack Form */}
+                  {isAddingRackInDetails && canManageWarehouses && (
+                    <form
+                      onSubmit={handleSaveNewRackInDetails}
+                      className="p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/50 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          Add New Rack to {inspectingZone.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingRackInDetails(false)}
+                          className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                            Rack Name *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. Rack A1 — Hardcover Books"
+                            value={newRackForm.name}
+                            onChange={(e) => setNewRackForm(prev => ({ ...prev, name: e.target.value }))}
+                            className="w-full py-2 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                            Rack Code * (Unique)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. RACK-01"
+                            value={newRackForm.code}
+                            onChange={(e) => setNewRackForm(prev => ({ ...prev, code: e.target.value.toUpperCase() }))}
+                            className="w-full py-2 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                            Description (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Top 4 shelves for Gita editions"
+                            value={newRackForm.description}
+                            onChange={(e) => setNewRackForm(prev => ({ ...prev, description: e.target.value }))}
+                            className="w-full py-2 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingRackInDetails(false)}
+                          disabled={isSubmittingRack}
+                          className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSubmittingRack}
+                          className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{isSubmittingRack ? 'Saving Rack...' : 'Save Rack'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Racks Table / Empty State */}
+                  {zoneRacks.length === 0 ? (
+                    <div className="p-8 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-2">
+                      <Grid3X3 className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        No racks configured for this warehouse yet
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Click &ldquo;Add Rack&rdquo; to register storage racks and unique rack codes for {inspectingZone.name}.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                          <tr>
+                            <th className="py-3 px-4">Rack Code</th>
+                            <th className="py-3 px-4">Rack Name</th>
+                            <th className="py-3 px-4">Description</th>
+                            {canManageWarehouses && <th className="py-3 px-4 text-right">Actions</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                          {zoneRacks.map(rack => {
+                            const isEditingThis = editingRack?.id === rack.id;
+                            return isEditingThis ? (
+                              <tr key={rack.id} className="bg-amber-50/40 dark:bg-amber-950/10">
+                                <td className="py-2.5 px-4">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={editRackForm.code}
+                                    onChange={(e) => setEditRackForm(prev => ({ ...prev, code: e.target.value.toUpperCase() }))}
+                                    className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-mono font-bold uppercase text-slate-900 dark:text-white"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-4">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={editRackForm.name}
+                                    onChange={(e) => setEditRackForm(prev => ({ ...prev, name: e.target.value }))}
+                                    className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-slate-900 dark:text-white"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-4">
+                                  <input
+                                    type="text"
+                                    value={editRackForm.description}
+                                    onChange={(e) => setEditRackForm(prev => ({ ...prev, description: e.target.value }))}
+                                    placeholder="Optional description"
+                                    className="w-full py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs text-slate-900 dark:text-white"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-4 text-right">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={handleSaveEditRack}
+                                      disabled={isSubmittingRack}
+                                      className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {isSubmittingRack ? 'Saving...' : 'Save'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingRack(null)}
+                                      disabled={isSubmittingRack}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ) : (
+                              <tr key={rack.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors">
+                                <td className="py-3 px-4 font-mono font-bold">
+                                  <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-amber-400">
+                                    {rack.code}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
+                                  {rack.name}
+                                </td>
+                                <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
+                                  {rack.description || '—'}
+                                </td>
+                                {canManageWarehouses && (
+                                  <td className="py-3 px-4 text-right">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStartEditRack(rack)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                                        title="Edit rack"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setDeletingRack(rack)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                        title="Delete rack"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      ) : (
+      <>
       {/* Top Header & Action Row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 shadow-xs">
         <div>
@@ -293,18 +832,20 @@ export const WarehouseZoneManagement: React.FC = () => {
             Warehouse & Storage Zones Configuration
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Configure godowns, secondary distribution hubs, temperature classifications, and storage zones.
+            Configure godowns, secondary distribution hubs, temperature classifications, storage zones, and racks.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAdd}
-          className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 cursor-pointer self-start sm:self-auto shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Warehouse / Storage Zone</span>
-        </button>
+        {canManageWarehouses && (
+          <button
+            type="button"
+            onClick={handleOpenAdd}
+            className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 cursor-pointer self-start sm:self-auto shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Warehouse / Storage Zone</span>
+          </button>
+        )}
       </div>
 
       {/* KPI Stats Overview */}
@@ -491,20 +1032,32 @@ export const WarehouseZoneManagement: React.FC = () => {
                     <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
                       <button
                         type="button"
-                        onClick={() => handleOpenEdit(zone)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
-                        title="Edit storage zone configuration"
+                        onClick={() => setInspectingZoneId(zone.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                        title="View warehouse details & racks"
                       >
-                        <Edit2 className="w-4 h-4" />
+                        <Eye className="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeletingZone(zone)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                        title="Delete storage zone"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {canManageWarehouses && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(zone)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                            title="Edit storage zone configuration"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingZone(zone)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                            title="Delete storage zone"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -519,12 +1072,24 @@ export const WarehouseZoneManagement: React.FC = () => {
                     {zone.description || 'No specific operational notes defined.'}
                   </p>
 
-                  {/* Supervisor info */}
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/60 mb-4 text-[11px]">
-                    <span className="text-slate-400 block text-[10px] uppercase font-mono">Supervisor</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200 truncate block">
-                      {zone.manager}
-                    </span>
+                  {/* Supervisor & Racks summary */}
+                  <div className="grid grid-cols-2 gap-2 mb-4 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/60">
+                      <span className="text-slate-400 block text-[10px] uppercase font-mono">Supervisor</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-200 truncate block">
+                        {zone.manager}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInspectingZoneId(zone.id)}
+                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/60 hover:border-amber-400/60 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="text-slate-400 block text-[10px] uppercase font-mono">Racks</span>
+                      <span className="font-bold text-amber-700 dark:text-amber-400 truncate block">
+                        {(zone.racks || []).length} {(zone.racks || []).length === 1 ? 'Rack' : 'Racks'} →
+                      </span>
+                    </button>
                   </div>
                 </div>
 
@@ -566,6 +1131,7 @@ export const WarehouseZoneManagement: React.FC = () => {
                   <th className="py-3 px-4">Zone & Description</th>
                   <th className="py-3 px-4">Facility Warehouse</th>
                   <th className="py-3 px-4">Storage Climate</th>
+                  <th className="py-3 px-4">Racks</th>
                   <th className="py-3 px-4">Supervisor</th>
                   <th className="py-3 px-4">Capacity & Occupancy</th>
                   <th className="py-3 px-4 text-right">Actions</th>
@@ -575,6 +1141,7 @@ export const WarehouseZoneManagement: React.FC = () => {
                 {filteredZones.map(zone => {
                   const stats = zoneStats[zone.id] || { productCount: 0, totalUnits: 0, occupancyPercent: 0 };
                   const typeConfig = STORAGE_TYPES.find(t => t.id === zone.tempType) || STORAGE_TYPES[0];
+                  const rackCount = (zone.racks || []).length;
 
                   return (
                     <tr key={zone.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors">
@@ -584,7 +1151,13 @@ export const WarehouseZoneManagement: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3.5 px-4">
-                        <p className="font-bold text-slate-900 dark:text-white">{zone.name}</p>
+                        <button
+                          type="button"
+                          onClick={() => setInspectingZoneId(zone.id)}
+                          className="font-bold text-slate-900 dark:text-white hover:text-amber-600 dark:hover:text-amber-400 text-left cursor-pointer"
+                        >
+                          {zone.name}
+                        </button>
                         <p className="text-[11px] text-slate-400 truncate max-w-xs">{zone.description || '—'}</p>
                       </td>
                       <td className="py-3.5 px-4 font-medium text-amber-700 dark:text-amber-400">
@@ -594,6 +1167,16 @@ export const WarehouseZoneManagement: React.FC = () => {
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${typeConfig.badgeColor}`}>
                           {typeConfig.label}
                         </span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <button
+                          type="button"
+                          onClick={() => setInspectingZoneId(zone.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/50 text-[11px] font-bold hover:bg-amber-100 dark:hover:bg-amber-950/60 transition-colors cursor-pointer"
+                        >
+                          <Grid3X3 className="w-3 h-3" />
+                          <span>{rackCount} {rackCount === 1 ? 'Rack' : 'Racks'}</span>
+                        </button>
                       </td>
                       <td className="py-3.5 px-4 font-medium text-slate-700 dark:text-slate-300">
                         {zone.manager}
@@ -618,18 +1201,32 @@ export const WarehouseZoneManagement: React.FC = () => {
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleOpenEdit(zone)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                            onClick={() => setInspectingZoneId(zone.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                            title="View warehouse details & manage racks"
                           >
-                            <Edit2 className="w-4 h-4" />
+                            <Eye className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingZone(zone)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canManageWarehouses && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(zone)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                                title="Edit warehouse"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingZone(zone)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                title="Delete warehouse"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -639,6 +1236,8 @@ export const WarehouseZoneManagement: React.FC = () => {
             </table>
           </div>
         </div>
+      )}
+      </>
       )}
 
       {/* ADD NEW ZONE / WAREHOUSE MODAL */}
@@ -651,9 +1250,6 @@ export const WarehouseZoneManagement: React.FC = () => {
                   <Warehouse className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-white">
-                    Add New Warehouse or Storage Zone
-                  </h3>
                   <p className="text-[11px] text-slate-400 font-mono">
                     PHYSICAL GODOWN & INVENTORY PLACEMENT CONFIGURATION
                   </p>
@@ -751,37 +1347,20 @@ export const WarehouseZoneManagement: React.FC = () => {
                 </div>
               </div>
 
-              {/* Storage Classification & Capacity */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Storage Climate & Security *
-                  </label>
-                  <select
-                    value={formData.tempType}
-                    onChange={(e) => setFormData(prev => ({ ...prev, tempType: e.target.value as any }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
-                  >
-                    {STORAGE_TYPES.map(t => (
-                      <option key={t.id} value={t.id}>{t.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Pallet / Unit Capacity Limit *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={100}
-                    max={50000}
-                    value={formData.capacity}
-                    onChange={(e) => setFormData(prev => ({ ...prev, capacity: Number(e.target.value) }))}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
+              {/* Capacity */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Pallet / Unit Capacity Limit *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={100}
+                  max={50000}
+                  value={formData.capacity}
+                  onChange={(e) => setFormData(prev => ({ ...prev, capacity: Number(e.target.value) }))}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                />
               </div>
 
               {/* Supervisor */}
@@ -813,6 +1392,117 @@ export const WarehouseZoneManagement: React.FC = () => {
                 />
               </div>
 
+              {/* RACKS SECTION INSIDE CREATE WAREHOUSE FORM */}
+              <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Grid3X3 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <span>Racks ({draftRacks.length})</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Optionally create racks for this warehouse now. All racks save automatically with the warehouse.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddDraftRack}
+                    className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Rack</span>
+                  </button>
+                </div>
+
+                {draftRacks.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-dashed border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400">
+                    No racks added yet. Click <strong className="text-slate-600 dark:text-slate-300">&ldquo;Add Rack&rdquo;</strong> to add storage racks while creating this warehouse.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+                    {draftRacks.map((rack, idx) => {
+                      const normCode = rack.code.trim().toUpperCase();
+                      const isDup = Boolean(normCode && duplicateDraftRackCodes.has(normCode));
+                      return (
+                        <div
+                          key={rack.tempId}
+                          className={`p-3 rounded-xl border space-y-2.5 ${
+                            isDup
+                              ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
+                              : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200/80 dark:border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-mono font-bold uppercase text-slate-400">
+                              Rack #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDraftRack(rack.tempId)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-700 dark:text-rose-400 cursor-pointer"
+                              title="Remove rack"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400">
+                                Rack Name *
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                placeholder="e.g. Rack A1"
+                                value={rack.name}
+                                onChange={(e) => handleUpdateDraftRack(rack.tempId, 'name', e.target.value)}
+                                className="w-full py-2 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400">
+                                Rack Code *
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                placeholder="e.g. RACK-01"
+                                value={rack.code}
+                                onChange={(e) => handleUpdateDraftRack(rack.tempId, 'code', e.target.value)}
+                                className={`w-full py-2 px-2.5 rounded-lg bg-white dark:bg-slate-900 border text-xs font-mono font-bold uppercase text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                                  isDup
+                                    ? 'border-rose-400 focus:ring-rose-500'
+                                    : 'border-slate-200 dark:border-slate-700 focus:ring-amber-500'
+                                }`}
+                              />
+                              {isDup && (
+                                <p className="text-[10px] text-rose-600 dark:text-rose-400 font-semibold">
+                                  Duplicate rack code
+                                </p>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400">
+                                Description (Optional)
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Optional notes..."
+                                value={rack.description}
+                                onChange={(e) => handleUpdateDraftRack(rack.tempId, 'description', e.target.value)}
+                                className="w-full py-2 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Modal Actions */}
               <div className="flex gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
@@ -825,11 +1515,17 @@ export const WarehouseZoneManagement: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingZone || isLoadingNextCode}
+                  disabled={isSubmittingZone || isLoadingNextCode || duplicateDraftRackCodes.size > 0}
                   className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{isSubmittingZone ? 'Saving...' : 'Create Storage Zone'}</span>
+                  <span>
+                    {isSubmittingZone
+                      ? 'Saving...'
+                      : draftRacks.length > 0
+                      ? `Create Warehouse & ${draftRacks.length} Rack${draftRacks.length > 1 ? 's' : ''}`
+                      : 'Create Storage Zone'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -1064,6 +1760,43 @@ export const WarehouseZoneManagement: React.FC = () => {
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all cursor-pointer disabled:opacity-50"
               >
                 {isSubmittingZone ? 'Moving to Bin...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE RACK CONFIRMATION MODAL */}
+      {deletingRack && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-6 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-500/20 mx-auto">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <div className="text-center space-y-1">
+              <h3 className="font-bold text-base text-slate-900 dark:text-white">
+                Delete Rack &ldquo;{deletingRack.name}&rdquo;?
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Are you sure you want to remove rack <strong className="font-mono">{deletingRack.code}</strong> from this warehouse?
+              </p>
+            </div>
+            <div className="flex gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingRack(null)}
+                disabled={isSubmittingRack}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteRack}
+                disabled={isSubmittingRack}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all cursor-pointer disabled:opacity-50"
+              >
+                {isSubmittingRack ? 'Deleting...' : 'Confirm Delete'}
               </button>
             </div>
           </div>

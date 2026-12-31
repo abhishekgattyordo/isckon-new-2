@@ -21,7 +21,7 @@ import {
   restoreEventService,
   permanentDeleteEventService,
 } from './eventService';
-import { allocateNextZoneCode, ensureZoneSchema } from './zoneService';
+import { allocateNextZoneCode, ensureZoneSchema, ensureRackSchema } from './zoneService';
 import { ensureSupplierSchema, generateNextSupplierCode } from './supplierService';
 import { restoreOrderService, permanentDeleteOrderService } from './orderService';
 
@@ -259,6 +259,7 @@ export async function getAllRecycleBinItems(
 async function restoreWarehouseFromSnapshot(id: string): Promise<boolean> {
   const db = requireDatabase();
   await ensureZoneSchema();
+  await ensureRackSchema(db);
 
   return db.$transaction(async tx => {
     const entry = await tx.recycleBin.findFirst({
@@ -307,6 +308,29 @@ async function restoreWarehouseFromSnapshot(id: string): Promise<boolean> {
         branchName: data.branchName || null,
       },
     });
+
+    if (Array.isArray(data.racks) && data.racks.length > 0) {
+      const seenCodes = new Set<string>();
+      const racksToRestore = data.racks
+        .map((r: any, idx: number) => {
+          const code = String(r?.code || '').trim().toUpperCase();
+          const name = String(r?.name || '').trim();
+          if (!code || !name || seenCodes.has(code)) return null;
+          seenCodes.add(code);
+          return {
+            id: `rack-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+            warehouseId: targetId,
+            name,
+            code,
+            description: r?.description ? String(r.description).trim() || null : null,
+          };
+        })
+        .filter((x: any): x is NonNullable<typeof x> => Boolean(x));
+
+      if (racksToRestore.length > 0) {
+        await tx.warehouseRack.createMany({ data: racksToRestore });
+      }
+    }
 
     await tx.recycleBin.delete({ where: { id: entry.id } });
     return true;

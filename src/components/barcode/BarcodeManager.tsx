@@ -189,9 +189,37 @@ export const BarcodeManager: React.FC = () => {
     quickNotification,
     settings,
     currentBranch,
+    branches,
+    user,
     inwardNotes,
     batches
   } = useERP();
+
+  const isRealBranchName = (name?: string | null) => {
+    const clean = (name || '').trim();
+    return Boolean(clean && !clean.toLowerCase().startsWith('all branches'));
+  };
+
+  const resolveLabelBranchName = (item?: { branchName?: string; branchId?: string } | null): string => {
+    if (isRealBranchName(item?.branchName)) {
+      return item!.branchName!.trim();
+    }
+    if (item?.branchId && item.branchId !== 'all-branches') {
+      const matched = branches.find(br => br.id === item.branchId);
+      if (isRealBranchName(matched?.name)) return matched!.name;
+    }
+    if (currentBranch?.id && currentBranch.id !== 'all-branches' && isRealBranchName(currentBranch.name)) {
+      return currentBranch.name;
+    }
+    if (user?.branchId && user.branchId !== 'all-branches') {
+      const userBranch = branches.find(br => br.id === user.branchId);
+      if (isRealBranchName(userBranch?.name)) return userBranch!.name;
+      if (isRealBranchName(user.branch)) return user.branch!;
+    }
+    const mainBranch = branches.find(br => br.isMain) || branches[0];
+    if (isRealBranchName(mainBranch?.name)) return mainBranch!.name;
+    return settings?.orgName || 'ISKCON Retail';
+  };
 
   // 1. Two Primary Views: 'batch_grn' | 'single_sku'
   const [activeView, setActiveView] = useState<'batch_grn' | 'single_sku'>('single_sku');
@@ -372,10 +400,11 @@ export const BarcodeManager: React.FC = () => {
         batchNo: b.batchNo,
         grnNumber: b.grnNumber,
         sellingPrice: b.sellingPrice,
-        purchaseCost: b.purchaseCost
+        purchaseCost: b.purchaseCost,
+        branchName: resolveLabelBranchName(b),
       })),
       quantitiesMap,
-      settings?.orgName || 'ISKCON FOUNDATION',
+      resolveLabelBranchName(itemsToPrint[0]),
       stickerType
     );
 
@@ -405,12 +434,13 @@ export const BarcodeManager: React.FC = () => {
       grnNumber: b.grnNumber,
       purchaseCost: b.purchaseCost,
       sellingPrice: b.sellingPrice,
-      quantity: getBarcodePrintQty(b)
+      quantity: getBarcodePrintQty(b),
+      branchName: resolveLabelBranchName(b),
     }));
 
     exportBarcodesToPdf(exportData, {
       title: 'GRN Batch Barcodes Export',
-      orgName: settings?.orgName || 'ISKCON FOUNDATION',
+      orgName: resolveLabelBranchName(itemsToExport[0]),
       repeatByQuantity: true,
       layout: stickerType,
       filename: `Barcodes_${selectedGrnFilter !== 'all' ? selectedGrnFilter : 'Bulk'}_${new Date().toISOString().slice(0, 10)}.pdf`
@@ -426,6 +456,7 @@ export const BarcodeManager: React.FC = () => {
   // Single Item Print from Table
   const handleSingleItemPrint = (b: BarcodeRecord) => {
     const qty = getBarcodePrintQty(b);
+    const branchLabel = resolveLabelBranchName(b);
     const html = buildBarcodeRecordsLabelsHtml(
       [{
         id: b.id,
@@ -435,10 +466,11 @@ export const BarcodeManager: React.FC = () => {
         batchNo: b.batchNo,
         grnNumber: b.grnNumber,
         sellingPrice: b.sellingPrice,
-        purchaseCost: b.purchaseCost
+        purchaseCost: b.purchaseCost,
+        branchName: branchLabel,
       }],
       { [b.id]: qty },
-      settings?.orgName || 'ISKCON FOUNDATION',
+      branchLabel,
       stickerType
     );
 
@@ -449,6 +481,7 @@ export const BarcodeManager: React.FC = () => {
   // Single Item PDF Export from Table
   const handleSingleItemPdf = (b: BarcodeRecord) => {
     const qty = getBarcodePrintQty(b);
+    const branchLabel = resolveLabelBranchName(b);
     exportBarcodesToPdf(
       [{
         sku: b.sku,
@@ -458,10 +491,11 @@ export const BarcodeManager: React.FC = () => {
         grnNumber: b.grnNumber,
         purchaseCost: b.purchaseCost,
         sellingPrice: b.sellingPrice,
-        quantity: qty
+        quantity: qty,
+        branchName: branchLabel,
       }],
       {
-        orgName: settings?.orgName || 'ISKCON FOUNDATION',
+        orgName: branchLabel,
         repeatByQuantity: true,
         layout: stickerType,
         filename: `Barcode_${b.sku}_${b.batchNo}.pdf`
@@ -473,6 +507,11 @@ export const BarcodeManager: React.FC = () => {
   // Single SKU Generator Print Handler
   const handleSingleSkuPrint = () => {
     setIsPrinting(true);
+    const branchLabel = resolveLabelBranchName(selectedProd);
+    const effectiveBranchId =
+      selectedProd?.branchId ||
+      (currentBranch?.id && currentBranch.id !== 'all-branches' ? currentBranch.id : undefined);
+
     addBarcodeRecord({
       sku: selectedProd?.sku || 'SKU-001',
       barcodeValue: selectedProd?.barcode || '8901234002039',
@@ -483,7 +522,9 @@ export const BarcodeManager: React.FC = () => {
       batchNo: customSerial,
       sellingPrice: selectedProd?.price,
       purchaseCost: selectedProd?.cost,
-      printCount: printCount
+      printCount: printCount,
+      branchId: effectiveBranchId,
+      branchName: branchLabel,
     });
 
     quickNotification('Stickers Dispatched', `Sent ${printCount} barcode tags (${stickerType.toUpperCase()}) to thermal printer.`, 'success');
@@ -491,7 +532,7 @@ export const BarcodeManager: React.FC = () => {
     const html = buildProductLabelsHtml(
       selectedProd,
       printCount,
-      settings?.orgName || 'ISKCON FOUNDATION',
+      branchLabel,
       customSerial
     );
     printHtmlDocument(html, `Barcode_Labels_${selectedProd.sku}`);
@@ -501,6 +542,7 @@ export const BarcodeManager: React.FC = () => {
 
   // Single SKU Generator PDF Export Handler
   const handleSingleSkuPdf = () => {
+    const branchLabel = resolveLabelBranchName(selectedProd);
     exportBarcodesToPdf(
       [{
         sku: selectedProd?.sku || 'SKU-001',
@@ -509,10 +551,11 @@ export const BarcodeManager: React.FC = () => {
         batchNo: customSerial,
         purchaseCost: selectedProd?.cost,
         sellingPrice: selectedProd?.price,
-        quantity: printCount
+        quantity: printCount,
+        branchName: branchLabel,
       }],
       {
-        orgName: settings?.orgName || 'ISKCON FOUNDATION',
+        orgName: branchLabel,
         repeatByQuantity: true,
         layout: stickerType,
         filename: `Barcode_${selectedProd.sku}_x${printCount}.pdf`
@@ -1173,9 +1216,11 @@ export const BarcodeManager: React.FC = () => {
                       : 'w-[240px] min-h-[140px]'
                   } flex flex-col justify-between`}
                 >
-                  <div className="flex justify-between items-center border-b border-slate-200 pb-1 text-[11px] font-bold">
-                    <span>{settings?.orgName || 'ISKCON FOUNDATION'}</span>
-                    <span className="text-emerald-700 font-extrabold">₹{Number(selectedProd.price).toFixed(2)}</span>
+                  <div className="flex justify-between items-center gap-2 border-b border-slate-200 pb-1 text-[11px] font-bold">
+                    <span className="truncate" title={resolveLabelBranchName(selectedProd)}>
+                      {resolveLabelBranchName(selectedProd)}
+                    </span>
+                    <span className="text-emerald-700 font-extrabold shrink-0">₹{Number(selectedProd.price).toFixed(2)}</span>
                   </div>
 
                   <div className="py-1">

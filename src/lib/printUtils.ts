@@ -245,6 +245,7 @@ export interface PrintableBarcodeItem {
   grnNumber?: string;
   sellingPrice?: number;
   purchaseCost?: number;
+  branchName?: string;
 }
 
 /**
@@ -269,13 +270,14 @@ export function buildBarcodeRecordsLabelsHtml(
       const formattedPrice = record.sellingPrice ? Number(record.sellingPrice).toFixed(2) : '0.00';
       const batch = record.batchNo || 'N/A';
       const grn = record.grnNumber ? `GRN: ${record.grnNumber}` : '';
+      const headerLabel = record.branchName || orgName;
 
       return Array.from({ length: count })
         .map(
           () => `
           <div class="label-card ${templateStyle === 'shelf' ? 'shelf-card' : templateStyle === 'jewel' ? 'jewel-card' : ''}">
             <div class="label-header">
-              <span>${orgName}</span>
+              <span>${headerLabel}</span>
               <span style="color: #059669; font-weight: bold;">₹${formattedPrice}</span>
             </div>
             <div class="label-title" style="${templateStyle === 'jewel' ? 'font-size: 9px; line-height: 1.1;' : ''}">${record.productName}</div>

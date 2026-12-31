@@ -140,6 +140,9 @@ export const Header: React.FC = () => {
       case 'products': return 'Product Catalog';
       case 'inward': return 'Material Inward Note (GRN)';
       case 'inventory': return 'Warehouse & Inventory Control';
+      case 'branch_transfer': return 'Branch Product Transfer';
+      case 'stock_audit': return 'Stock Audit Trail';
+      case 'warehouse_config': return 'Warehouse & Zone Config';
       case 'barcode': return 'Barcode & Labels';
       case 'pos': return 'POS Checkout';
       case 'events': return 'Sales Promotions';

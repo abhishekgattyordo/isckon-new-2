@@ -4,6 +4,7 @@ export type ModuleType =
   | 'inward'
   | 'suppliers'
   | 'inventory'
+  | 'branch_transfer'
   | 'stock_audit'
   | 'warehouse_config'
   | 'barcode'
@@ -164,6 +165,16 @@ export interface MaterialInwardNote {
   deletedBy?: string;
 }
 
+export interface WarehouseRack {
+  id: string;
+  warehouseId: string;
+  name: string;
+  code: string;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface WarehouseZone {
   id: string;
   name: string;
@@ -180,6 +191,7 @@ export interface WarehouseZone {
   location?: string;
   branchId?: string;
   branchName?: string;
+  racks?: WarehouseRack[];
   isDeleted?: boolean;
   deletedAt?: string;
   deletedBy?: string;
@@ -298,7 +310,7 @@ export interface SalesEvent {
 
 export interface StockMovement {
   id: string;
-  type: 'inward_grn' | 'pos_sale' | 'zone_transfer' | 'shrinkage_adjustment';
+  type: 'inward_grn' | 'pos_sale' | 'zone_transfer' | 'shrinkage_adjustment' | 'branch_transfer_out' | 'branch_transfer_in';
   sku: string;
   productName: string;
   qtyDelta: number;
@@ -441,4 +453,90 @@ export interface EventTransaction {
   timestamp: string;
   cashierName: string;
 }
+
+export type BranchTransferStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Rejected'
+  | 'Dispatched'
+  | 'Partially Received'
+  | 'Received'
+  | 'Cancelled';
+
+export interface BranchTransferItem {
+  id: string;
+  transferId: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  category?: string;
+  unit?: string;
+  sourceBatchId: string;
+  batchNo: string;
+  sourceZone?: string;
+  grnNumber?: string;
+  availableQty: number;
+  transferQty: number;
+  dispatchedQty: number;
+  receivedQty: number;
+  costPrice: number;
+  sellingPrice: number;
+  destinationBatchId?: string;
+  destinationZone?: string;
+  remarks?: string;
+}
+
+export interface BranchTransferLog {
+  id: string;
+  transferId: string;
+  action: string;
+  fromStatus?: string;
+  toStatus: string;
+  actorId?: string;
+  actorName: string;
+  actorRole?: string;
+  actorBranchId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface BranchTransfer {
+  id: string;
+  transferNumber: string;
+  sourceBranchId: string;
+  sourceBranchName: string;
+  destinationBranchId: string;
+  destinationBranchName: string;
+  transferDate: string;
+  status: BranchTransferStatus;
+  remarks?: string;
+  rejectionReason?: string;
+  totalProducts: number;
+  totalQuantity: number;
+  totalDispatchedQty: number;
+  totalReceivedQty: number;
+  createdById?: string;
+  createdByName: string;
+  createdByRole?: string;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectedById?: string;
+  rejectedByName?: string;
+  rejectedAt?: string;
+  dispatchedById?: string;
+  dispatchedByName?: string;
+  dispatchedAt?: string;
+  receivedById?: string;
+  receivedByName?: string;
+  receivedAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  items: BranchTransferItem[];
+  logs: BranchTransferLog[];
+}
+
 

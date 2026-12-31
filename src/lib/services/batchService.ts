@@ -9,6 +9,23 @@ export function isGlobalBranchFilter(branchId?: string | null): boolean {
   return !branchId || branchId === '*' || branchId === 'all-branches' || branchId === 'all' || branchId === 'branch-all';
 }
 
+export function expandBranchAliases(branchId?: string | null): string[] {
+  const raw = (branchId || '').trim();
+  if (!raw || isGlobalBranchFilter(raw)) return [];
+  const lower = raw.toLowerCase();
+  if (lower === 'branch-bangalore' || lower === 'blr-05' || lower === 'blr-sk-05') {
+    return ['branch-bangalore', 'BLR-05', 'BLR-SK-05'];
+  }
+  if (lower === 'branch-mangalore' || lower === 'ixe-06' || lower === 'ixe-jm-06') {
+    return ['branch-mangalore', 'IXE-06', 'IXE-JM-06'];
+  }
+  return [raw];
+}
+
+export function buildBranchMatchFilter(branchId?: string | null): any[] {
+  return expandBranchAliases(branchId).map(id => ({ branchId: id }));
+}
+
 export async function ensureBatchSchema(client?: any): Promise<void> {
   // Non-blocking no-op
 }
@@ -42,11 +59,7 @@ export async function getBatches(includeOutOfStock = true, branchId?: string): P
       whereClause.remainingQuantity = { gt: 0 };
     }
     if (!isGlobalBranchFilter(branchId)) {
-      whereClause.OR = [
-        { branchId },
-        { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
-        { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
-      ];
+      whereClause.OR = buildBranchMatchFilter(branchId);
     }
 
     const dbBatches = await db.inventoryBatch.findMany({
@@ -137,8 +150,12 @@ export async function allocateFifoUnits(
 
 export async function deductBatchesInTransaction(
   tx: any,
-  items: { sku: string; quantity: number; batchId?: string }[]
+  items: { sku: string; quantity: number; batchId?: string }[],
+  branchId?: string | null
 ): Promise<void> {
+  const branchAliases = expandBranchAliases(branchId);
+  const hasBranchScope = branchAliases.length > 0;
+
   for (const item of items) {
     let remainingToDeduct = item.quantity;
     const normSku = (item.sku || '').trim().toUpperCase();
@@ -147,7 +164,12 @@ export async function deductBatchesInTransaction(
       const specificBatch = await tx.inventoryBatch.findUnique({
         where: { id: item.batchId },
       });
-      if (specificBatch && specificBatch.remainingQuantity > 0) {
+      const matchesBranch =
+        !hasBranchScope ||
+        !specificBatch?.branchId ||
+        branchAliases.some(a => a.toLowerCase() === String(specificBatch.branchId).toLowerCase());
+
+      if (specificBatch && specificBatch.remainingQuantity > 0 && matchesBranch) {
         const deduct = Math.min(remainingToDeduct, specificBatch.remainingQuantity);
         const newRem = specificBatch.remainingQuantity - deduct;
         const newStatus = newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock';
@@ -163,11 +185,19 @@ export async function deductBatchesInTransaction(
     }
 
     if (remainingToDeduct > 0) {
+      const batchWhere: any = {
+        sku: { equals: normSku, mode: 'insensitive' },
+        remainingQuantity: { gt: 0 },
+      };
+      if (hasBranchScope) {
+        batchWhere.OR = [
+          ...branchAliases.map(a => ({ branchId: a })),
+          { branchId: null },
+        ];
+      }
+
       const activeBatches = await tx.inventoryBatch.findMany({
-        where: {
-          sku: { equals: normSku, mode: 'insensitive' },
-          remainingQuantity: { gt: 0 },
-        },
+        where: batchWhere,
         orderBy: [
           { receivedDate: 'asc' },
           { createdAt: 'asc' },

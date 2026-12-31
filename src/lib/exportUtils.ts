@@ -759,7 +759,7 @@ export function exportBarcodesToPdf(
       doc.setFontSize(7.5);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(255, 255, 255);
-      doc.text(orgName, x + 4, y + 6);
+      doc.text(item.branchName || orgName, x + 4, y + 6);
       if (item.grnNumber) {
         doc.setFontSize(6.5);
         doc.setTextColor(245, 158, 11);
@@ -827,7 +827,7 @@ export function exportBarcodesToPdf(
       doc.setFontSize(6.5);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
-      doc.text(orgName.slice(0, 18), x + 3, y + 4.5);
+      doc.text((item.branchName || orgName).slice(0, 18), x + 3, y + 4.5);
       doc.setTextColor(16, 185, 129);
       doc.text(item.sellingPrice ? `₹${Number(item.sellingPrice).toFixed(0)}` : '', x + colWidth - 3, y + 4.5, { align: 'right' });
 
@@ -879,7 +879,7 @@ export function exportBarcodesToPdf(
       doc.setFontSize(7.5);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(71, 85, 105);
-      doc.text(orgName, x + 4, y + 6);
+      doc.text(item.branchName || orgName, x + 4, y + 6);
       doc.setFontSize(9);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(16, 185, 129);

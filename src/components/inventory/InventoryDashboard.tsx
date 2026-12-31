@@ -188,7 +188,11 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
 
   // Filtered movements for Audit Trail Tab
   const filteredMovements = movements.filter(m => {
-    const matchesType = movementTypeFilter === 'all' || m.type === movementTypeFilter;
+    const matchesType =
+      movementTypeFilter === 'all' ||
+      m.type === movementTypeFilter ||
+      (movementTypeFilter === 'zone_transfer' &&
+        (m.type === 'branch_transfer_out' || m.type === 'branch_transfer_in'));
     const q = searchMovement.toLowerCase().trim();
     if (!q) return matchesType;
 
@@ -1104,7 +1108,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                   }`}
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
-                  Transfers ({movements.filter(m => m.type === 'zone_transfer').length})
+                  Transfers ({movements.filter(m => m.type === 'zone_transfer' || m.type === 'branch_transfer_out' || m.type === 'branch_transfer_in').length})
                 </button>
                 <button
                   type="button"
@@ -1159,6 +1163,8 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                   const isPos = mov.type === 'pos_sale';
                   const isGrn = mov.type === 'inward_grn';
                   const isTransfer = mov.type === 'zone_transfer';
+                  const isBranchTransferOut = mov.type === 'branch_transfer_out';
+                  const isBranchTransferIn = mov.type === 'branch_transfer_in';
                   const isAdjustment = mov.type === 'shrinkage_adjustment';
 
                   let typeIcon = <ArrowRightLeft className="w-4 h-4" />;
@@ -1173,6 +1179,14 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                     typeIcon = <ArrowUpRight className="w-4 h-4" />;
                     typeClass = 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 border-rose-200 dark:border-rose-800/60';
                     typeLabel = 'POS Sale';
+                  } else if (isBranchTransferOut) {
+                    typeIcon = <ArrowUpRight className="w-4 h-4" />;
+                    typeClass = 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/60';
+                    typeLabel = 'Branch Transfer Out';
+                  } else if (isBranchTransferIn) {
+                    typeIcon = <ArrowDownRight className="w-4 h-4" />;
+                    typeClass = 'bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400 border-teal-200 dark:border-teal-800/60';
+                    typeLabel = 'Branch Transfer In';
                   } else if (isTransfer) {
                     typeIcon = <ArrowRightLeft className="w-4 h-4" />;
                     typeClass = 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/60';

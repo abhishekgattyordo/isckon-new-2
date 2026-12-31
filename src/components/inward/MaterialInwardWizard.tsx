@@ -49,6 +49,7 @@ export const MaterialInwardWizard: React.FC = () => {
     setActiveModule,
     quickNotification,
     currentBranch,
+    branches,
     settings,
     suppliers,
     addSupplier,
@@ -1294,6 +1295,12 @@ export const MaterialInwardWizard: React.FC = () => {
                   onClick={() => {
                     const exportItems = items.map(item => {
                       const prod = products.find(p => p.sku === item.sku);
+                      const branchLabel =
+                        (prod?.branchName && !prod.branchName.toLowerCase().startsWith('all branches') ? prod.branchName : '') ||
+                        (currentBranch?.id && currentBranch.id !== 'all-branches' ? currentBranch.name : '') ||
+                        (branches.find(b => b.isMain) || branches[0])?.name ||
+                        settings?.orgName ||
+                        'ISKCON Retail';
                       return {
                         sku: item.sku,
                         productName: item.name,
@@ -1302,11 +1309,18 @@ export const MaterialInwardWizard: React.FC = () => {
                         grnNumber: generatedGrnNumber,
                         purchaseCost: item.unitCost,
                         sellingPrice: item.sellingPrice || (item.unitCost * 1.5),
-                        quantity: Number(item.quantity)
+                        quantity: Number(item.quantity),
+                        branchName: branchLabel,
                       };
                     });
+                    const fallbackBranchLabel =
+                      exportItems[0]?.branchName ||
+                      (currentBranch?.id && currentBranch.id !== 'all-branches' ? currentBranch.name : '') ||
+                      (branches.find(b => b.isMain) || branches[0])?.name ||
+                      settings?.orgName ||
+                      'ISKCON Retail';
                     exportBarcodesToPdf(exportItems, {
-                      orgName: settings?.orgName || 'ISKCON FOUNDATION',
+                      orgName: fallbackBranchLabel,
                       repeatByQuantity: true,
                       filename: `Barcodes_${generatedGrnNumber}.pdf`
                     });
@@ -1327,7 +1341,15 @@ export const MaterialInwardWizard: React.FC = () => {
                         price: item.sellingPrice || 100,
                         barcode: '8901234002039'
                       };
-                      return buildProductLabelsHtml(prod as any, item.quantity, settings?.orgName || 'ISKCON FOUNDATION', item.batchNo);
+                      const branchLabel =
+                        ((prod as any)?.branchName && !String((prod as any).branchName).toLowerCase().startsWith('all branches')
+                          ? (prod as any).branchName
+                          : '') ||
+                        (currentBranch?.id && currentBranch.id !== 'all-branches' ? currentBranch.name : '') ||
+                        (branches.find(b => b.isMain) || branches[0])?.name ||
+                        settings?.orgName ||
+                        'ISKCON Retail';
+                      return buildProductLabelsHtml(prod as any, item.quantity, branchLabel, item.batchNo);
                     }).join('');
 
                     printHtmlDocument(combinedHtml, `GRN_${generatedGrnNumber}_Barcodes`);

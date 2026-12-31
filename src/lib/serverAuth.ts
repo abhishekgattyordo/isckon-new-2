@@ -142,6 +142,11 @@ export function isBranchAdminRole(role?: string | null): boolean {
   return isSuperAdminRole(role) || norm === 'branch admin' || norm === 'store manager';
 }
 
+export function isWarehouseManagerOrAdminRole(role?: string | null): boolean {
+  const norm = (role || '').toLowerCase().trim();
+  return isBranchAdminRole(role) || norm === 'warehouse manager';
+}
+
 export function isEventStaffRole(role?: string | null): boolean {
   const norm = (role || '').toLowerCase().trim();
   return (

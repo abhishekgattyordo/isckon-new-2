@@ -12,6 +12,7 @@ const VALID_MODULES: ReadonlyArray<ModuleType | 'audit'> = [
   'suppliers',
   'products',
   'inventory',
+  'branch_transfer',
   'stock_audit',
   'warehouse_config',
   'barcode',

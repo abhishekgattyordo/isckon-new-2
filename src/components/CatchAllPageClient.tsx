@@ -34,6 +34,10 @@ const InventoryDashboard = dynamic(
   () => import('@/components/inventory/InventoryDashboard').then(m => m.InventoryDashboard),
   { loading: ModuleLoadingFallback }
 );
+const BranchTransferPage = dynamic(
+  () => import('@/components/inventory/BranchTransferPage').then(m => m.BranchTransferPage),
+  { loading: ModuleLoadingFallback }
+);
 const BarcodeManager = dynamic(
   () => import('@/components/barcode/BarcodeManager').then(m => m.BarcodeManager),
   { loading: ModuleLoadingFallback }
@@ -169,6 +173,8 @@ export default function CatchAllPageClient({ initialModule }: { initialModule?: 
       return <ProductManagement />;
     case 'inventory':
       return <InventoryDashboard key="inventory-batches" initialTab="batches" />;
+    case 'branch_transfer':
+      return <BranchTransferPage />;
     case 'stock_audit':
       return <InventoryDashboard key="stock-audit-trail" initialTab="audit" />;
     case 'warehouse_config':

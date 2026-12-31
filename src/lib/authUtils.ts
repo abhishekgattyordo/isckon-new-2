@@ -18,6 +18,7 @@ export const ALL_SYSTEM_MODULES: { id: ModuleType | 'audit'; label: string; desc
   { id: 'suppliers', label: 'Suppliers & Vendors', description: 'Manage vendor directory, payment terms, GSTIN tax credentials, and inward purchase histories.', category: 'Core Operations' },
   { id: 'products', label: 'Product Catalog & Master Items', description: 'Browse and manage products, book catalog, categories, pricing, and master item specs.', category: 'Inventory & Catalog' },
   { id: 'inventory', label: 'Inventory Batches', description: 'Monitor warehouse zones and track granular batch ages and inventory valuations.', category: 'Inventory & Catalog' },
+  { id: 'branch_transfer', label: 'Branch Product Transfer', description: 'Transfer batched products between branches with approval, dispatch, and receipt confirmation.', category: 'Inventory & Catalog' },
   { id: 'stock_audit', label: 'Stock Audit Trail', description: 'Immutable audit ledger capturing inbound shipment receipts, POS register sales, and inventory adjustments.', category: 'Inventory & Catalog' },
   { id: 'warehouse_config', label: 'Warehouse & Zone Config', description: 'Configure warehouse facilities, temperature control zones, and capacity slots.', category: 'Inventory & Catalog' },
   { id: 'barcode', label: 'Barcode & Labels', description: 'Design custom print labels, generate standard EAN barcodes, and trigger queue prints.', category: 'Inventory & Catalog' },
@@ -64,12 +65,12 @@ export function getDefaultPermissionsForRole(role: UserProfile['role']): (Module
     case 'Super Admin':
     case 'Administrator':
     case 'System Admin':
-      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
+      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'branch_transfer', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
     case 'Branch Admin':
     case 'Store Manager':
-      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
+      return ['dashboard', 'products', 'pos', 'inward', 'suppliers', 'inventory', 'branch_transfer', 'stock_audit', 'warehouse_config', 'barcode', 'events', 'discount_ledger', 'reports', 'settings', 'audit', 'recycle_bin'];
     case 'Warehouse Manager':
-      return ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'barcode', 'reports'];
+      return ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'branch_transfer', 'stock_audit', 'warehouse_config', 'barcode', 'reports'];
     case 'Store Executive':
       // Restricted operational access: POS Checkout Stalls, Product Catalog, Sales Events & Stalls, Suppliers & Vendors
       return ['dashboard', 'pos', 'products', 'events', 'suppliers', 'inventory', 'stock_audit'];
@@ -117,6 +118,13 @@ export function canAccessModule(user: UserProfile | null | undefined, module: Mo
         user.permissions.includes('reports')
       );
     }
+    if (module === 'branch_transfer') {
+      return (
+        user.permissions.includes('branch_transfer') ||
+        isBranchAdmin(user) ||
+        (user.role || '').toLowerCase().trim() === 'warehouse manager'
+      );
+    }
     return user.permissions.includes(module as ModuleType);
   }
 
@@ -138,6 +146,7 @@ export function getModuleLabel(mod: ModuleType | 'audit'): string {
     case 'suppliers': return 'Suppliers & Vendors';
     case 'products': return 'Product Catalog';
     case 'inventory': return 'Stock & Inventory';
+    case 'branch_transfer': return 'Branch Product Transfer';
     case 'barcode': return 'Barcodes & Labels';
     case 'events': return 'Sales Events & Stalls';
     case 'reports': return 'Reports & Analytics';

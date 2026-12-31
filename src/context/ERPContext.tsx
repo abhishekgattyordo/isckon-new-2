@@ -7,6 +7,7 @@ import {
   Product,
   MaterialInwardNote,
   WarehouseZone,
+  WarehouseRack,
   POSOrder,
   SalesEvent,
   StockMovement,
@@ -95,9 +96,12 @@ interface ERPContextType {
   updateBatchPricing: (batchId: string, updates: { sellingPrice?: number; costPrice?: number; edition?: string }) => Promise<InventoryBatch | null>;
   zones: WarehouseZone[];
   fetchNextZoneCode: () => Promise<string | null>;
-  addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }) => Promise<WarehouseZone | null>;
+  addZone: (zone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs' | 'racks'> & { id?: string; racks?: Array<{ name: string; code: string; description?: string }> }) => Promise<WarehouseZone | null>;
   updateZone: (id: string, updates: Partial<WarehouseZone>) => Promise<WarehouseZone | null>;
   deleteZone: (id: string) => Promise<boolean>;
+  addWarehouseRack: (warehouseId: string, rack: { name: string; code: string; description?: string }) => Promise<WarehouseRack | null>;
+  updateWarehouseRack: (rackId: string, updates: { name?: string; code?: string; description?: string }) => Promise<WarehouseRack | null>;
+  deleteWarehouseRack: (warehouseId: string, rackId: string) => Promise<boolean>;
   orders: POSOrder[];
   addOrder: (order: Omit<POSOrder, 'id'>) => void;
   transferStock: (sku: string, fromZone: string, toZone: string, qty: number, batchNo: string, refNo: string) => void;
@@ -160,6 +164,7 @@ interface ERPContextType {
   permanentDeleteItem: (type: RecycleItemType, id: string) => Promise<boolean>;
   emptyRecycleBin: (type?: RecycleItemType) => Promise<boolean>;
   getAuthHeaders: (extra?: Record<string, string>) => Record<string, string>;
+  refreshAuditData: () => Promise<void>;
   isInitialLoading: boolean;
 }
 
@@ -180,7 +185,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
       }
       const path = window.location.pathname.replace(/^\//, '');
-      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
+      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'branch_transfer', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
       if (validModules.includes(path as ModuleType | 'audit')) {
         return path as ModuleType | 'audit';
       }
@@ -205,7 +210,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const handlePopState = () => {
       if (typeof window === 'undefined') return;
       const path = window.location.pathname.replace(/^\//, '');
-      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
+      const validModules: (ModuleType | 'audit')[] = ['dashboard', 'products', 'inward', 'suppliers', 'inventory', 'branch_transfer', 'stock_audit', 'warehouse_config', 'pos', 'barcode', 'events', 'discount_ledger', 'reports', 'users', 'settings', 'audit', 'recycle_bin'];
       if (validModules.includes(path as ModuleType | 'audit')) {
         setActiveModuleState(path as ModuleType | 'audit');
       } else {
@@ -424,11 +429,24 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   }, []);
 
-  // Filtered collections strictly scoped to the active currentBranch (with stall-allocation & assigned-event bypass)
+  const branchBatchSkus = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const b of batches) {
+      if (b.sku && isItemInActiveBranch(b, currentBranch)) {
+        set.add(b.sku.trim().toUpperCase());
+      }
+    }
+    return set;
+  }, [batches, currentBranch, isItemInActiveBranch]);
+
+  // Filtered collections strictly scoped to the active currentBranch (with stall-allocation, assigned-event, & branch-held batch bypass)
   const products = React.useMemo(() => {
     const isStaffUser = isEventStaff(user);
     const branchItems = allProducts.filter(p =>
-      isStaffUser || Boolean(p?.stallAllocation) || isItemInActiveBranch(p, currentBranch)
+      isStaffUser ||
+      Boolean(p?.stallAllocation) ||
+      isItemInActiveBranch(p, currentBranch) ||
+      branchBatchSkus.has((p.sku || '').trim().toUpperCase())
     );
     const seen = new Set<string>();
     const deduplicated: Product[] = [];
@@ -440,7 +458,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     return deduplicated;
-  }, [allProducts, currentBranch, isItemInActiveBranch, user]);
+  }, [allProducts, currentBranch, isItemInActiveBranch, branchBatchSkus, user]);
 
   const inwardNotes = React.useMemo(() => {
     return allInwardNotes.filter(n => isItemInActiveBranch(n, currentBranch));
@@ -2568,7 +2586,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchNextZoneCode = async (): Promise<string | null> => {
     try {
-      const res = await fetch('/api/zones?action=next-code', { cache: 'no-store' });
+      const res = await fetch('/api/zones?action=next-code', {
+        credentials: 'include',
+        headers: authHeaders(),
+        cache: 'no-store',
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success && data?.nextCode) {
         return String(data.nextCode);
@@ -2582,7 +2604,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addZone = async (
-    newZone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs'> & { id?: string }
+    newZone: Omit<WarehouseZone, 'id' | 'currentOccupancy' | 'activeSKUs' | 'racks'> & {
+      id?: string;
+      racks?: Array<{ name: string; code: string; description?: string }>;
+    }
   ): Promise<WarehouseZone | null> => {
     const zonePayload = {
       ...newZone,
@@ -2593,27 +2618,39 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       description: newZone.description || '',
       capacity: Number(newZone.capacity) || 1000,
       manager: newZone.manager || user?.name || 'Store Manager',
+      racks: Array.isArray(newZone.racks) ? newZone.racks : [],
     };
 
     try {
       const res = await fetch('/api/zones', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(zonePayload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success || !data?.zone) {
-        quickNotification('Zone Save Failed', data?.error || 'Could not create warehouse zone in PostgreSQL.', 'alert');
+        quickNotification('Warehouse Save Failed', data?.error || 'Could not create warehouse in PostgreSQL.', 'alert');
         return null;
       }
 
       const savedZone: WarehouseZone = data.zone;
-      setZones(prev => [...prev.filter(z => z.id !== savedZone.id), savedZone]);
-      logActivity('Create Zone', 'Warehouse / Zones', savedZone.code, `Created warehouse storage zone "${savedZone.name}" (${savedZone.code})`);
-      quickNotification('Zone Created', `Added warehouse storage zone "${savedZone.name}" (${savedZone.code}).`, 'success');
+      setAllZones(prev => [...prev.filter(z => z.id !== savedZone.id), savedZone]);
+      const rackCount = Array.isArray(savedZone.racks) ? savedZone.racks.length : 0;
+      logActivity(
+        'Create Zone',
+        'Warehouse / Zones',
+        savedZone.code,
+        `Created warehouse "${savedZone.name}" (${savedZone.code})${rackCount > 0 ? ` with ${rackCount} rack${rackCount > 1 ? 's' : ''}` : ''}`
+      );
+      quickNotification(
+        'Warehouse Created',
+        `Added "${savedZone.name}" (${savedZone.code})${rackCount > 0 ? ` with ${rackCount} rack${rackCount > 1 ? 's' : ''}` : ''}.`,
+        'success'
+      );
       return savedZone;
     } catch (e: any) {
-      quickNotification('Zone Save Failed', e?.message || 'Database error while creating zone.', 'alert');
+      quickNotification('Warehouse Save Failed', e?.message || 'Database error while creating warehouse.', 'alert');
       return null;
     }
   };
@@ -2626,18 +2663,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/zones', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id, updates: safeUpdates }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success || !data?.zone) {
-        if (previous) setZones(prev => prev.map(z => (z.id === id ? previous : z)));
+        if (previous) setAllZones(prev => prev.map(z => (z.id === id ? previous : z)));
         quickNotification('Zone Update Failed', data?.error || 'Could not update zone in PostgreSQL.', 'alert');
         return null;
       }
 
       const savedZone: WarehouseZone = data.zone;
-      setZones(prev => prev.map(z => (z.id === id ? savedZone : z)));
+      setAllZones(prev => prev.map(z => (z.id === id ? savedZone : z)));
       logActivity('Update Zone', 'Warehouse / Zones', savedZone.code, `Updated warehouse storage zone configuration for "${savedZone.name}"`);
       quickNotification('Zone Updated', `Updated storage zone "${savedZone.name}".`, 'success');
       return savedZone;
@@ -2661,16 +2699,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    setZones(prev => prev.filter(z => z.id !== id));
+    setAllZones(prev => prev.filter(z => z.id !== id));
 
     try {
       const res = await fetch(
         `/api/zones?id=${encodeURIComponent(id)}&deletedBy=${encodeURIComponent(user?.name || 'Administrator')}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', credentials: 'include', headers: authHeaders() }
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setZones(prev => [...prev, target]);
+        setAllZones(prev => [...prev, target]);
         quickNotification('Zone Delete Failed', data?.error || 'Could not delete zone from PostgreSQL.', 'alert');
         return false;
       }
@@ -2679,8 +2717,112 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       quickNotification('Zone Moved to Recycle Bin', `Storage zone "${target.name}" (${target.code}) moved to Recycle Bin.`, 'warning');
       return true;
     } catch (e: any) {
-      setZones(prev => [...prev, target]);
+      setAllZones(prev => [...prev, target]);
       quickNotification('Zone Delete Failed', e?.message || 'Database error while deleting zone.', 'alert');
+      return false;
+    }
+  };
+
+  const addWarehouseRack = async (
+    warehouseId: string,
+    rack: { name: string; code: string; description?: string }
+  ): Promise<WarehouseRack | null> => {
+    try {
+      const res = await fetch('/api/racks', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ warehouseId, ...rack }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.rack) {
+        quickNotification('Rack Save Failed', data?.error || 'Could not create rack in PostgreSQL.', 'alert');
+        return null;
+      }
+      const savedRack: WarehouseRack = data.rack;
+      setAllZones(prev =>
+        prev.map(z =>
+          z.id === warehouseId
+            ? {
+                ...z,
+                racks: [...(z.racks || []).filter(r => r.id !== savedRack.id), savedRack].sort((a, b) =>
+                  a.code.localeCompare(b.code)
+                ),
+              }
+            : z
+        )
+      );
+      logActivity('Create Warehouse Rack', 'Warehouse / Racks', savedRack.code, `Added rack "${savedRack.name}" (${savedRack.code}) to warehouse ${warehouseId}`);
+      quickNotification('Rack Added', `Added rack "${savedRack.name}" (${savedRack.code}).`, 'success');
+      return savedRack;
+    } catch (e: any) {
+      quickNotification('Rack Save Failed', e?.message || 'Database error while creating rack.', 'alert');
+      return null;
+    }
+  };
+
+  const updateWarehouseRack = async (
+    rackId: string,
+    updates: { name?: string; code?: string; description?: string }
+  ): Promise<WarehouseRack | null> => {
+    try {
+      const res = await fetch('/api/racks', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ id: rackId, ...updates }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.rack) {
+        quickNotification('Rack Update Failed', data?.error || 'Could not update rack in PostgreSQL.', 'alert');
+        return null;
+      }
+      const savedRack: WarehouseRack = data.rack;
+      setAllZones(prev =>
+        prev.map(z =>
+          z.id === savedRack.warehouseId
+            ? {
+                ...z,
+                racks: (z.racks || [])
+                  .map(r => (r.id === savedRack.id ? savedRack : r))
+                  .sort((a, b) => a.code.localeCompare(b.code)),
+              }
+            : z
+        )
+      );
+      logActivity('Update Warehouse Rack', 'Warehouse / Racks', savedRack.code, `Updated rack "${savedRack.name}" (${savedRack.code})`);
+      quickNotification('Rack Updated', `Updated rack "${savedRack.name}" (${savedRack.code}).`, 'success');
+      return savedRack;
+    } catch (e: any) {
+      quickNotification('Rack Update Failed', e?.message || 'Database error while updating rack.', 'alert');
+      return null;
+    }
+  };
+
+  const deleteWarehouseRack = async (warehouseId: string, rackId: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/racks?id=${encodeURIComponent(rackId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        quickNotification('Rack Delete Failed', data?.error || 'Could not delete rack from PostgreSQL.', 'alert');
+        return false;
+      }
+      setAllZones(prev =>
+        prev.map(z =>
+          z.id === warehouseId
+            ? { ...z, racks: (z.racks || []).filter(r => r.id !== rackId) }
+            : z
+        )
+      );
+      logActivity('Delete Warehouse Rack', 'Warehouse / Racks', rackId, `Deleted rack ID ${rackId} from warehouse ${warehouseId}`);
+      quickNotification('Rack Deleted', 'Rack permanently removed from warehouse.', 'warning');
+      return true;
+    } catch (e: any) {
+      quickNotification('Rack Delete Failed', e?.message || 'Database error while deleting rack.', 'alert');
       return false;
     }
   };
@@ -3327,6 +3469,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addZone,
         updateZone,
         deleteZone,
+        addWarehouseRack,
+        updateWarehouseRack,
+        deleteWarehouseRack,
         orders,
         addOrder,
         transferStock,
@@ -3389,6 +3534,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         permanentDeleteItem,
         emptyRecycleBin,
         getAuthHeaders: authHeaders,
+        refreshAuditData,
         isInitialLoading,
         categories,
         addCategory,

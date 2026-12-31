@@ -1,6 +1,6 @@
 import { requireDatabase, handlePrismaError } from '../prisma';
 import { POSOrder } from '../../types';
-import { deductBatchesInTransaction, isGlobalBranchFilter } from './batchService';
+import { deductBatchesInTransaction, isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 
 function mapOrder(o: any): POSOrder {
@@ -305,6 +305,24 @@ export async function createOrder(
         return createdOrder;
       }
 
+      let effectiveOrderBranchId = (newOrder.branchId || '').trim();
+      let effectiveOrderBranchName = (newOrder.branchName || '').trim();
+      if (!effectiveOrderBranchId || effectiveOrderBranchId === 'all-branches') {
+        const defaultBranch = await tx.branch.findFirst({
+          where: { status: 'active' },
+          orderBy: [{ isMain: 'desc' }, { name: 'asc' }],
+          select: { id: true, name: true },
+        });
+        if (defaultBranch) {
+          effectiveOrderBranchId = defaultBranch.id;
+          if (!effectiveOrderBranchName) effectiveOrderBranchName = defaultBranch.name;
+        } else {
+          effectiveOrderBranchId = '';
+        }
+      }
+
+      const branchFilters = effectiveOrderBranchId ? buildBranchMatchFilter(effectiveOrderBranchId) : [];
+
       // Standard central store order: validate and deduct central product & FIFO batch stock
       const resolvedProdByIndex = new Map<number, any>();
       const requestedQtyByProdId = new Map<string, number>();
@@ -341,37 +359,26 @@ export async function createOrder(
           const cumulativeRequested = (requestedQtyByProdId.get(prod.id) || 0) + qty;
           requestedQtyByProdId.set(prod.id, cumulativeRequested);
 
+          const batchWhere: any = {
+            sku: { equals: prod.sku, mode: 'insensitive' },
+            remainingQuantity: { gt: 0 },
+          };
+          if (branchFilters.length > 0) {
+            batchWhere.OR = [...branchFilters, { branchId: null }];
+          }
+
           const activeBatchesCheck = await tx.inventoryBatch.findMany({
-            where: {
-              sku: { equals: prod.sku, mode: 'insensitive' },
-              remainingQuantity: { gt: 0 },
-            },
+            where: batchWhere,
           });
           const trueAvailableStock = activeBatchesCheck.reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
 
           if (trueAvailableStock < cumulativeRequested) {
             const err: any = new Error(
-              `Insufficient stock for ${prod.name || prod.sku}. Available: ${trueAvailableStock}, requested: ${cumulativeRequested}`
+              `Insufficient branch stock for ${prod.name || prod.sku}. Available: ${trueAvailableStock}, requested: ${cumulativeRequested}`
             );
             err.status = 400;
             throw err;
           }
-        }
-      }
-
-      let effectiveOrderBranchId = (newOrder.branchId || '').trim();
-      let effectiveOrderBranchName = (newOrder.branchName || '').trim();
-      if (!effectiveOrderBranchId || effectiveOrderBranchId === 'all-branches') {
-        const defaultBranch = await tx.branch.findFirst({
-          where: { status: 'active' },
-          orderBy: [{ isMain: 'desc' }, { name: 'asc' }],
-          select: { id: true, name: true },
-        });
-        if (defaultBranch) {
-          effectiveOrderBranchId = defaultBranch.id;
-          if (!effectiveOrderBranchName) effectiveOrderBranchName = defaultBranch.name;
-        } else {
-          effectiveOrderBranchId = '';
         }
       }
 
@@ -423,7 +430,7 @@ export async function createOrder(
             batchId: item.batchId || undefined,
           };
         });
-        await deductBatchesInTransaction(tx, batchDeductionItems);
+        await deductBatchesInTransaction(tx, batchDeductionItems, effectiveOrderBranchId);
 
         const runningStockByProdId = new Map<string, number>();
 

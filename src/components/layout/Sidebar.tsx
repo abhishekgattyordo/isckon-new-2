@@ -68,6 +68,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'barcode', label: 'Barcodes & Labels', icon: QrCode, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
       { id: 'inventory', label: 'Inventory Batches', icon: Warehouse, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
+      { id: 'branch_transfer', label: 'Branch Product Transfer', icon: ArrowLeftRight, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
       { id: 'stock_audit', label: 'Stock Audit Trail', icon: ShieldCheck, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' },
       { id: 'warehouse_config', label: 'Warehouse & Zone Config', icon: Layers, iconColor: 'text-[#D97706]', iconBg: 'bg-amber-50' }
     ]

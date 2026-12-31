@@ -3,7 +3,7 @@ import { Product } from '../../types';
 import { generateEan13Barcode } from '../barcodeUtils';
 import { getEventAllocations } from './eventService';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
-import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
+import { ensureBatchSchema, isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
 import { mapPrismaZone } from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
 
@@ -250,16 +250,101 @@ export async function getProducts(
     await ensureProductSchema();
     await ensureBatchSchema(db);
 
-    const isStallScopedQuery = Boolean(stallId || eventId || (userRole && userRole.toLowerCase().includes('event staff')) || (userRole && userRole.toLowerCase().includes('stall manager')));
-    const whereClause: any = includeDeleted ? {} : { isDeleted: false };
-    if (!isStallScopedQuery && !isGlobalBranchFilter(branchId)) {
+    const normQueryRole = (userRole || '').toLowerCase().trim();
+    const isStallScopedQuery = Boolean(
+      stallId ||
+      eventId ||
+      normQueryRole.includes('event staff') ||
+      normQueryRole.includes('stall manager')
+    );
+    const whereClause: any = {};
+    if (!includeDeleted) {
+      whereClause.isDeleted = false;
+    }
+
+    const isBranchScoped = !isStallScopedQuery && !isGlobalBranchFilter(branchId);
+    const branchBatchMatch = isBranchScoped ? buildBranchMatchFilter(branchId) : [];
+
+    const branchBatchSkusSet = new Set<string>();
+    const skuTotalRemainingMap = new Map<string, number>();
+    const fifoPriceMap = new Map<string, { batchNo: string; price?: number }>();
+
+    if (isBranchScoped) {
+      const [branchAllBatches, branchActiveBatches] = await Promise.all([
+        db.inventoryBatch.findMany({
+          where: { OR: branchBatchMatch },
+          select: { sku: true },
+        }),
+        db.inventoryBatch.findMany({
+          where: {
+            remainingQuantity: { gt: 0 },
+            OR: [...branchBatchMatch, { branchId: null }],
+          },
+          orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        }),
+      ]);
+
+      for (const bb of branchAllBatches) {
+        if (bb.sku) branchBatchSkusSet.add(bb.sku.trim());
+      }
+
+      for (const b of branchActiveBatches) {
+        if (b.branchId === null) {
+          // Only count null-branchId batches if they weren't explicitly excluded below during product mapping
+          continue;
+        }
+        const normSku = (b.sku || '').trim().toUpperCase();
+        skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
+        if (!fifoPriceMap.has(normSku)) {
+          fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+        }
+      }
+
+      // Include legacy null-branchId batches only for products whose branch matches the requested branch
+      const nullBatches = branchActiveBatches.filter(b => b.branchId === null);
+      if (nullBatches.length > 0) {
+        const nullSkus = Array.from(new Set(nullBatches.map(b => b.sku).filter(Boolean)));
+        const matchingProds = await db.product.findMany({
+          where: {
+            isDeleted: false,
+            sku: { in: nullSkus, mode: 'insensitive' },
+            OR: [...branchBatchMatch, { branchId: 'all-branches' }],
+          },
+          select: { sku: true },
+        });
+        const allowedNullSkus = new Set(matchingProds.map(p => p.sku.trim().toUpperCase()));
+        for (const b of nullBatches) {
+          const normSku = (b.sku || '').trim().toUpperCase();
+          if (!allowedNullSkus.has(normSku)) continue;
+          skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
+          if (!fifoPriceMap.has(normSku)) {
+            fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+          }
+        }
+      }
+    } else {
+      const activeBatches = await db.inventoryBatch.findMany({
+        where: { remainingQuantity: { gt: 0 } },
+        orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+      for (const b of activeBatches) {
+        const normSku = (b.sku || '').trim().toUpperCase();
+        skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
+        if (!fifoPriceMap.has(normSku)) {
+          fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+        }
+      }
+    }
+
+    if (isBranchScoped) {
+      const branchBatchSkus = Array.from(branchBatchSkusSet);
       whereClause.OR = [
-        { branchId },
+        ...branchBatchMatch,
         { branchId: 'all-branches' },
-        { branchId: branchId === 'branch-bangalore' ? 'BLR-05' : branchId === 'BLR-05' ? 'branch-bangalore' : branchId },
-        { branchId: branchId === 'branch-mangalore' ? 'IXE-06' : branchId === 'IXE-06' ? 'branch-mangalore' : branchId },
+        ...(branchBatchSkus.length > 0 ? [{ sku: { in: branchBatchSkus, mode: 'insensitive' } }] : []),
       ];
     }
+
     if (search && search.trim()) {
       const q = search.trim();
       const searchOr = [
@@ -273,20 +358,6 @@ export async function getProducts(
         delete whereClause.OR;
       } else {
         whereClause.OR = searchOr;
-      }
-    }
-
-    const skuTotalRemainingMap = new Map<string, number>();
-    const fifoPriceMap = new Map<string, { batchNo: string; price?: number }>();
-    const activeBatches = await db.inventoryBatch.findMany({
-      where: { remainingQuantity: { gt: 0 } },
-      orderBy: [{ receivedDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-    });
-    for (const b of activeBatches) {
-      const normSku = (b.sku || '').trim().toUpperCase();
-      skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
-      if (!fifoPriceMap.has(normSku)) {
-        fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
       }
     }
 
