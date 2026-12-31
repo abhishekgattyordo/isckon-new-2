@@ -4,13 +4,15 @@ import { generateEan13Barcode } from '../barcodeUtils';
 import { getEventAllocations } from './eventService';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 import { ensureBatchSchema, isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
-import { mapPrismaZone } from './zoneService';
+import {
+  mapPrismaZone,
+  ensureLocationColumnsSchema,
+  resolveAndValidateWarehouseRackInTx,
+} from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
 
-let productSchemaEnsured = true;
-
-export async function ensureProductSchema(): Promise<void> {
-  // Non-blocking no-op to prevent connection pool exhaustion
+export async function ensureProductSchema(client?: any): Promise<void> {
+  await ensureLocationColumnsSchema(client);
 }
 
 export interface ProductQueryOptions {
@@ -39,7 +41,19 @@ function normalizeTags(raw: unknown): string[] {
   return [];
 }
 
-function mapPrismaProduct(p: any, batchInfo?: { price?: number; batchNo: string }): Product {
+function mapPrismaProduct(
+  p: any,
+  batchInfo?: {
+    price?: number;
+    batchNo: string;
+    warehouseId?: string;
+    warehouseName?: string;
+    rackId?: string;
+    rackName?: string;
+    rackCode?: string;
+  },
+  fallbackZone?: { id?: string; name?: string }
+): Product {
   const bId = p.branchId || (
     p.sku?.startsWith('MGL-') || p.warehouseZone?.includes('Mangalore') ? 'branch-mangalore' :
     p.sku?.startsWith('BLR-') || p.warehouseZone?.includes('Bangalore') ? 'branch-bangalore' :
@@ -71,6 +85,11 @@ function mapPrismaProduct(p: any, batchInfo?: { price?: number; batchNo: string 
     stock: p.stock,
     minStock: p.minStock,
     warehouseZone: p.warehouseZone,
+    warehouseId: p.warehouseId || batchInfo?.warehouseId || fallbackZone?.id || undefined,
+    warehouseName: p.warehouseName || batchInfo?.warehouseName || fallbackZone?.name || undefined,
+    rackId: p.rackId || batchInfo?.rackId || undefined,
+    rackName: p.rackName || batchInfo?.rackName || undefined,
+    rackCode: p.rackCode || batchInfo?.rackCode || undefined,
     batchNo: batchInfo ? batchInfo.batchNo : (p.batchNo || ''),
     barcode: p.barcode || '',
     imageUrl: p.imageUrl || '',
@@ -247,8 +266,11 @@ export async function getProducts(
 
   try {
     const db = requireDatabase();
-    await ensureProductSchema();
+    await ensureProductSchema(db);
     await ensureBatchSchema(db);
+
+    const dbZones = await db.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+    const allZones = dbZones.map(mapPrismaZone);
 
     const normQueryRole = (userRole || '').toLowerCase().trim();
     const isStallScopedQuery = Boolean(
@@ -267,7 +289,18 @@ export async function getProducts(
 
     const branchBatchSkusSet = new Set<string>();
     const skuTotalRemainingMap = new Map<string, number>();
-    const fifoPriceMap = new Map<string, { batchNo: string; price?: number }>();
+    const fifoPriceMap = new Map<
+      string,
+      {
+        batchNo: string;
+        price?: number;
+        warehouseId?: string;
+        warehouseName?: string;
+        rackId?: string;
+        rackName?: string;
+        rackCode?: string;
+      }
+    >();
 
     if (isBranchScoped) {
       const [branchAllBatches, branchActiveBatches] = await Promise.all([
@@ -296,7 +329,16 @@ export async function getProducts(
         const normSku = (b.sku || '').trim().toUpperCase();
         skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
         if (!fifoPriceMap.has(normSku)) {
-          fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+          const bZone = b.warehouseZone ? findZoneForReference(b.warehouseZone, allZones, b.branchId) : undefined;
+          fifoPriceMap.set(normSku, {
+            batchNo: b.batchNo,
+            price: Number(b.sellingPrice || 0),
+            warehouseId: b.warehouseId || bZone?.id,
+            warehouseName: b.warehouseName || bZone?.name,
+            rackId: b.rackId || undefined,
+            rackName: b.rackName || undefined,
+            rackCode: b.rackCode || undefined,
+          });
         }
       }
 
@@ -318,7 +360,16 @@ export async function getProducts(
           if (!allowedNullSkus.has(normSku)) continue;
           skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
           if (!fifoPriceMap.has(normSku)) {
-            fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+            const bZone = b.warehouseZone ? findZoneForReference(b.warehouseZone, allZones, b.branchId) : undefined;
+            fifoPriceMap.set(normSku, {
+              batchNo: b.batchNo,
+              price: Number(b.sellingPrice || 0),
+              warehouseId: b.warehouseId || bZone?.id,
+              warehouseName: b.warehouseName || bZone?.name,
+              rackId: b.rackId || undefined,
+              rackName: b.rackName || undefined,
+              rackCode: b.rackCode || undefined,
+            });
           }
         }
       }
@@ -331,7 +382,16 @@ export async function getProducts(
         const normSku = (b.sku || '').trim().toUpperCase();
         skuTotalRemainingMap.set(normSku, (skuTotalRemainingMap.get(normSku) || 0) + Number(b.remainingQuantity || 0));
         if (!fifoPriceMap.has(normSku)) {
-          fifoPriceMap.set(normSku, { batchNo: b.batchNo, price: Number(b.sellingPrice || 0) });
+          const bZone = b.warehouseZone ? findZoneForReference(b.warehouseZone, allZones, b.branchId) : undefined;
+          fifoPriceMap.set(normSku, {
+            batchNo: b.batchNo,
+            price: Number(b.sellingPrice || 0),
+            warehouseId: b.warehouseId || bZone?.id,
+            warehouseName: b.warehouseName || bZone?.name,
+            rackId: b.rackId || undefined,
+            rackName: b.rackName || undefined,
+            rackCode: b.rackCode || undefined,
+          });
         }
       }
     }
@@ -377,13 +437,14 @@ export async function getProducts(
       const normSku = (p.sku || '').trim().toUpperCase();
       const activeStock = skuTotalRemainingMap.get(normSku) || 0;
       const bInfo = fifoPriceMap.get(normSku);
+      const fallbackZone = findZoneForReference(p.warehouseZone, allZones, p.branchId);
       const updatedP = {
         ...p,
         stock: activeStock,
         price: bInfo?.price && bInfo.price > 0 ? bInfo.price : p.price,
         status: activeStock > 0 ? (activeStock <= (p.minStock || 5) ? 'low_stock' : 'in_stock') : 'out_of_stock',
       };
-      return mapPrismaProduct(updatedP, bInfo);
+      return mapPrismaProduct(updatedP, bInfo, fallbackZone);
     });
 
     const filtered = await filterByStallManifest(mapped, { userId, userEmail, userRole, stallId, eventId });
@@ -454,17 +515,27 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
 
   try {
     const db = requireDatabase();
-    await ensureProductSchema();
+    await ensureProductSchema(db);
     await ensureBatchSchema(db);
 
     const dbProd = await db.$transaction(async tx => {
-      const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
-      const allZones = dbZones.map(mapPrismaZone);
-      const resolvedZone = findZoneForReference(prodData.warehouseZone, allZones, rawBranchId);
-      const canonicalZone = resolvedZone?.code || prodData.warehouseZone || allZones[0]?.code || 'Zone A';
+      const location = await resolveAndValidateWarehouseRackInTx(tx, {
+        warehouseId: prodData.warehouseId,
+        warehouseZone: prodData.warehouseZone,
+        rackId: prodData.rackId,
+        branchId: rawBranchId,
+        requireRack: Boolean(prodData.warehouseId || prodData.rackId),
+        requireRackEvenIfEmpty: Boolean(prodData.warehouseId),
+      });
 
-      let branchId = rawBranchId || (resolvedZone?.branchId && !isGlobalBranchFilter(resolvedZone.branchId) ? resolvedZone.branchId : '');
-      let branchName = rawBranchName || resolvedZone?.branchName || '';
+      const canonicalZone = location.warehouseCode;
+
+      let branchId =
+        rawBranchId ||
+        (location.warehouseBranchId && !isGlobalBranchFilter(location.warehouseBranchId)
+          ? location.warehouseBranchId
+          : '');
+      let branchName = rawBranchName || location.warehouseBranchName || '';
       if (!branchId) {
         const defaultBranch = await tx.branch.findFirst({
           where: { status: 'active' },
@@ -492,6 +563,11 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           stock: initialStock,
           minStock,
           warehouseZone: canonicalZone,
+          warehouseId: location.warehouseId || null,
+          warehouseName: location.warehouseName || null,
+          rackId: location.rackId || null,
+          rackName: location.rackName || null,
+          rackCode: location.rackCode || null,
           batchNo: batchTag,
           barcode: autoBarcode,
           imageUrl: prodData.imageUrl,
@@ -519,12 +595,42 @@ export async function createProduct(prodData: Omit<Product, 'id' | 'lastUpdated'
           totalQuantity: initialStock,
           remainingQuantity: initialStock,
           warehouseZone: canonicalZone,
+          warehouseId: location.warehouseId || null,
+          warehouseName: location.warehouseName || null,
+          rackId: location.rackId || null,
+          rackName: location.rackName || null,
+          rackCode: location.rackCode || null,
           status: initialStock > 0 ? 'in_stock' : 'out_of_stock',
           branchId: branchId || null,
           branchName: branchName || null,
           createdAt: new Date(),
         },
       });
+
+      if (initialStock > 0) {
+        await tx.stockMovement.create({
+          data: {
+            id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            type: 'inward_grn',
+            sku: prodData.sku,
+            productName: prodData.name,
+            qtyDelta: initialStock,
+            toZone: canonicalZone,
+            warehouseId: location.warehouseId || null,
+            warehouseName: location.warehouseName || null,
+            rackId: location.rackId || null,
+            rackName: location.rackName || null,
+            rackCode: location.rackCode || null,
+            toRackName: location.rackName || null,
+            branchId: branchId || null,
+            branchName: branchName || null,
+            timestamp: new Date(),
+            operator: 'Catalog Setup',
+            referenceNo: 'OPENING-STOCK',
+            batchNo: batchTag,
+          },
+        });
+      }
 
       if (autoBarcode) {
         await tx.barcodeRecord.create({
@@ -560,23 +666,41 @@ export async function updateProductService(
 ): Promise<Product | null> {
   try {
     const db = requireDatabase();
-    await ensureProductSchema();
+    await ensureProductSchema(db);
     await ensureBatchSchema(db);
 
     const existing = await db.product.findUnique({ where: { id } });
     if (!existing) return null;
 
-    let canonicalZone = updates.warehouseZone;
-    if (updates.warehouseZone !== undefined) {
-      const dbZones = await db.warehouseZone.findMany({ orderBy: { code: 'asc' } });
-      const allZones = dbZones.map(mapPrismaZone);
-      const resolvedZone = findZoneForReference(updates.warehouseZone, allZones, updates.branchId || existing.branchId);
-      if (resolvedZone) {
-        canonicalZone = resolvedZone.code;
-      }
-    }
+    const locationUpdated =
+      updates.warehouseId !== undefined ||
+      updates.warehouseZone !== undefined ||
+      updates.rackId !== undefined;
 
     const updated = await db.$transaction(async tx => {
+      let resolvedLocation: Awaited<ReturnType<typeof resolveAndValidateWarehouseRackInTx>> | undefined;
+      if (locationUpdated) {
+        const nextWarehouseId =
+          updates.warehouseId !== undefined ? updates.warehouseId : existing.warehouseId;
+        const nextWarehouseZone =
+          updates.warehouseZone !== undefined ? updates.warehouseZone : existing.warehouseZone;
+        const nextRackId =
+          updates.rackId !== undefined
+            ? updates.rackId
+            : updates.warehouseId && updates.warehouseId !== existing.warehouseId
+            ? undefined
+            : existing.rackId;
+
+        resolvedLocation = await resolveAndValidateWarehouseRackInTx(tx, {
+          warehouseId: nextWarehouseId,
+          warehouseZone: nextWarehouseZone,
+          rackId: nextRackId,
+          branchId: updates.branchId || existing.branchId,
+          requireRack: Boolean(updates.warehouseId),
+          requireRackEvenIfEmpty: Boolean(updates.warehouseId),
+        });
+      }
+
       const saved = await tx.product.update({
         where: { id },
         data: {
@@ -591,7 +715,12 @@ export async function updateProductService(
           hsnCode: updates.hsnCode,
           stock: updates.stock !== undefined ? Number(updates.stock) : undefined,
           minStock: updates.minStock !== undefined ? Number(updates.minStock) : undefined,
-          warehouseZone: canonicalZone,
+          warehouseZone: resolvedLocation ? resolvedLocation.warehouseCode : undefined,
+          warehouseId: resolvedLocation ? (resolvedLocation.warehouseId || null) : undefined,
+          warehouseName: resolvedLocation ? (resolvedLocation.warehouseName || null) : undefined,
+          rackId: resolvedLocation ? (resolvedLocation.rackId || null) : undefined,
+          rackName: resolvedLocation ? (resolvedLocation.rackName || null) : undefined,
+          rackCode: resolvedLocation ? (resolvedLocation.rackCode || null) : undefined,
           batchNo: updates.batchNo,
           barcode: updates.barcode,
           imageUrl: updates.imageUrl,
@@ -610,15 +739,45 @@ export async function updateProductService(
         },
       });
 
-      if (canonicalZone) {
-        // Fill any batches for this SKU that don't yet have an explicit warehouseZone
+      if (resolvedLocation) {
+        // Fill any batches for this SKU that don't yet have an explicit rackId/warehouseId
         await tx.inventoryBatch.updateMany({
           where: {
             sku: { equals: saved.sku, mode: 'insensitive' },
-            warehouseZone: null,
+            OR: [{ warehouseZone: null }, { warehouseId: null }, { rackId: null }],
           },
-          data: { warehouseZone: canonicalZone },
+          data: {
+            warehouseZone: resolvedLocation.warehouseCode,
+            warehouseId: resolvedLocation.warehouseId || null,
+            warehouseName: resolvedLocation.warehouseName || null,
+            ...(resolvedLocation.rackId
+              ? {
+                  rackId: resolvedLocation.rackId,
+                  rackName: resolvedLocation.rackName || null,
+                  rackCode: resolvedLocation.rackCode || null,
+                }
+              : {}),
+          },
         });
+
+        // If user explicitly reassigned warehouse/rack on product edit and product has a single batch (or matching prior location), keep it synced
+        const skuBatches = await tx.inventoryBatch.findMany({
+          where: { sku: { equals: saved.sku, mode: 'insensitive' } },
+          select: { id: true, rackId: true, warehouseId: true },
+        });
+        if (skuBatches.length === 1) {
+          await tx.inventoryBatch.update({
+            where: { id: skuBatches[0].id },
+            data: {
+              warehouseZone: resolvedLocation.warehouseCode,
+              warehouseId: resolvedLocation.warehouseId || null,
+              warehouseName: resolvedLocation.warehouseName || null,
+              rackId: resolvedLocation.rackId || null,
+              rackName: resolvedLocation.rackName || null,
+              rackCode: resolvedLocation.rackCode || null,
+            },
+          });
+        }
       }
 
       if (

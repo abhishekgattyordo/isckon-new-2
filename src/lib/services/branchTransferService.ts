@@ -17,7 +17,7 @@ import {
   expandBranchAliases,
   isGlobalBranchFilter,
 } from './batchService';
-import { mapPrismaZone } from './zoneService';
+import { mapPrismaZone, ensureLocationColumnsSchema } from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
 
 const TRANSFER_SEQUENCE_KEY = 'branch_transfer';
@@ -53,6 +53,7 @@ export async function ensureBranchTransferSchema(client?: any): Promise<void> {
   branchTransferSchemaPromise = (async () => {
     const db = client || requireDatabase();
     try {
+      await ensureLocationColumnsSchema(db);
       await db.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS branch_transfers (
           id TEXT PRIMARY KEY,
@@ -1336,6 +1337,12 @@ export async function transitionBranchTransferService(
               qtyDelta: -qty,
               fromZone: item.sourceZone || transfer.sourceBranchName,
               toZone: transfer.destinationBranchName,
+              warehouseId: updatedSourceBatch?.warehouseId || null,
+              warehouseName: updatedSourceBatch?.warehouseName || null,
+              rackId: updatedSourceBatch?.rackId || null,
+              rackName: updatedSourceBatch?.rackName || null,
+              rackCode: updatedSourceBatch?.rackCode || null,
+              fromRackName: updatedSourceBatch?.rackName || null,
               branchId: transfer.sourceBranchId,
               branchName: transfer.sourceBranchName,
               timestamp: now,
@@ -1471,7 +1478,7 @@ export async function transitionBranchTransferService(
 
         const itemZoneObj = entry?.destinationZone
           ? findZoneForReference(entry.destinationZone, destZones.length > 0 ? destZones : allZones, transfer.destinationBranchId)
-          : undefined;
+          : requestedDestZoneObj || destZones[0];
         const destZoneCode = itemZoneObj?.code || defaultDestZone;
 
         // Preserve existing destination batch metadata & pricing:
@@ -1498,6 +1505,8 @@ export async function transitionBranchTransferService(
               totalQuantity: nextTot,
               status: nextRem > 5 ? 'in_stock' : 'low_stock',
               warehouseZone: matchingDestBatch.warehouseZone || destZoneCode,
+              warehouseId: matchingDestBatch.warehouseId || itemZoneObj?.id || null,
+              warehouseName: matchingDestBatch.warehouseName || itemZoneObj?.name || null,
             },
           });
           matchingDestBatch.remainingQuantity = nextRem;
@@ -1516,6 +1525,8 @@ export async function transitionBranchTransferService(
               totalQuantity: qtyNow,
               remainingQuantity: qtyNow,
               warehouseZone: destZoneCode,
+              warehouseId: itemZoneObj?.id || null,
+              warehouseName: itemZoneObj?.name || null,
               status: qtyNow > 5 ? 'in_stock' : 'low_stock',
               grnNumber: item.grnNumber || transfer.transferNumber,
               branchId: transfer.destinationBranchId,
@@ -1549,6 +1560,8 @@ export async function transitionBranchTransferService(
             qtyDelta: qtyNow,
             fromZone: item.sourceZone || transfer.sourceBranchName,
             toZone: destZoneCode,
+            warehouseId: itemZoneObj?.id || null,
+            warehouseName: itemZoneObj?.name || null,
             branchId: transfer.destinationBranchId,
             branchName: transfer.destinationBranchName,
             timestamp: now,

@@ -1524,6 +1524,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: initialStock > 0 ? 'in_stock' : 'out_of_stock',
       branchId: newProd.branchId,
       branchName: newProd.branchName,
+      warehouseZone: newProd.warehouseZone,
+      warehouseId: newProd.warehouseId,
+      warehouseName: newProd.warehouseName,
+      rackId: newProd.rackId,
+      rackName: newProd.rackName,
+      rackCode: newProd.rackCode,
     };
     setBatches(prev => [newBatch, ...prev]);
 
@@ -1583,11 +1589,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProduct = (id: string, updates: Partial<Product> & { syncActiveBatchPrice?: boolean }) => {
     const { syncActiveBatchPrice, ...cleanProductUpdates } = updates;
+    let previousSnapshot: Product | undefined;
+
     setAllProducts(prev =>
       prev.map(p => {
         if (p.id === id) {
+          previousSnapshot = p;
           const updated = { ...p, ...cleanProductUpdates, lastUpdated: new Date().toISOString() };
-          
+
           fetch('/api/products', {
             method: 'PUT',
             credentials: 'include',
@@ -1597,14 +1606,31 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .then(async r => {
               const d = await r.json().catch(() => ({}));
               if (!r.ok || !d?.success) {
+                if (previousSnapshot) {
+                  const revertTarget = previousSnapshot;
+                  setAllProducts(curr => curr.map(item => (item.id === id ? revertTarget : item)));
+                }
                 quickNotification('Product Update Failed', d?.error || 'Could not update product in PostgreSQL.', 'alert');
                 return;
               }
-              if (updates.price !== undefined || updates.cost !== undefined || syncActiveBatchPrice) {
+              if (
+                updates.price !== undefined ||
+                updates.cost !== undefined ||
+                updates.warehouseId !== undefined ||
+                updates.rackId !== undefined ||
+                updates.warehouseZone !== undefined ||
+                syncActiveBatchPrice
+              ) {
                 await Promise.all([refreshProducts(), refreshBatches(), refreshBarcodes()]);
               }
             })
-            .catch(e => quickNotification('Product Update Failed', e?.message || 'Database error while updating product.', 'alert'));
+            .catch(e => {
+              if (previousSnapshot) {
+                const revertTarget = previousSnapshot;
+                setAllProducts(curr => curr.map(item => (item.id === id ? revertTarget : item)));
+              }
+              quickNotification('Product Update Failed', e?.message || 'Database error while updating product.', 'alert');
+            });
 
           logActivity(
             'Updated Product Catalog',
@@ -1688,12 +1714,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addInwardNote = async (noteData: Omit<MaterialInwardNote, 'id'>) => {
-    // 1. Strictly deduplicate & consolidate line items by SKU before sending to PostgreSQL transaction
+    // 1. Consolidate duplicate line items matching both SKU and assigned storage rack
     const consolidatedMap = new Map<string, InwardItem>();
     (noteData.items || []).forEach(item => {
       const cleanSku = (item.sku || '').trim();
-      const key = cleanSku.toUpperCase();
-      if (!key) return;
+      if (!cleanSku) return;
+      const cleanRackKey = (item.rackId || '').trim();
+      const key = `${cleanSku.toUpperCase()}::${cleanRackKey}`;
       if (consolidatedMap.has(key)) {
         const ex = consolidatedMap.get(key)!;
         ex.quantity = Number(ex.quantity) + Number(item.quantity);
@@ -1703,6 +1730,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (item.batchNo) ex.batchNo = item.batchNo;
         if (item.name && !ex.name) ex.name = item.name;
         if (item.category && !ex.category) ex.category = item.category;
+        if (item.warehouseId && !ex.warehouseId) ex.warehouseId = item.warehouseId;
+        if (item.warehouseName && !ex.warehouseName) ex.warehouseName = item.warehouseName;
+        if (item.rackId && !ex.rackId) ex.rackId = item.rackId;
+        if (item.rackName && !ex.rackName) ex.rackName = item.rackName;
+        if (item.rackCode && !ex.rackCode) ex.rackCode = item.rackCode;
       } else {
         consolidatedMap.set(key, { ...item, sku: cleanSku });
       }

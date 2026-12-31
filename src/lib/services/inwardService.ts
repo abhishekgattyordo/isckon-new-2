@@ -4,14 +4,37 @@ import { generateEan13Barcode } from '../barcodeUtils';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
 import { ensureBatchSchema, isGlobalBranchFilter } from './batchService';
 import { ensureProductSchema } from './productService';
-import { mapPrismaZone } from './zoneService';
+import {
+  mapPrismaZone,
+  ensureLocationColumnsSchema,
+  resolveAndValidateWarehouseRackInTx,
+} from './zoneService';
 import { findZoneForReference } from '../warehouseUtils';
 
 const TX_OPTS = { maxWait: 10000, timeout: 30000 };
 
-function mapInwardNote(n: any): MaterialInwardNote {
+function mapInwardNote(n: any, zones?: any[]): MaterialInwardNote {
+  let fallbackZone: any;
+  if ((!n.warehouseName || !n.warehouseId) && Array.isArray(zones) && zones.length > 0 && n.warehouse) {
+    fallbackZone = findZoneForReference(n.warehouse, zones, n.branchId);
+  }
+  const whId = n.warehouseId || fallbackZone?.id || undefined;
+  const whName = n.warehouseName || fallbackZone?.name || undefined;
+
   return {
     ...n,
+    warehouseId: whId,
+    warehouseName: whName,
+    items: Array.isArray(n.items)
+      ? n.items.map((it: any) => ({
+          ...it,
+          warehouseId: it.warehouseId || whId,
+          warehouseName: it.warehouseName || whName,
+          rackId: it.rackId || undefined,
+          rackName: it.rackName || undefined,
+          rackCode: it.rackCode || undefined,
+        }))
+      : [],
     status: n.status as any,
     branchId: n.branchId || undefined,
     branchName: n.branchName || undefined,
@@ -24,6 +47,7 @@ function mapInwardNote(n: any): MaterialInwardNote {
 export async function getInwardNotes(includeDeleted = false, branchId?: string): Promise<MaterialInwardNote[]> {
   try {
     const db = requireDatabase();
+    await ensureLocationColumnsSchema(db);
     const whereClause: any = includeDeleted ? {} : { isDeleted: false };
     if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = [
@@ -34,13 +58,17 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
       ];
     }
 
-    const dbNotes = await db.materialInwardNote.findMany({
-      where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
-      include: { items: true },
-      orderBy: { grnNumber: 'desc' },
-    });
+    const [dbNotes, dbZones] = await Promise.all([
+      db.materialInwardNote.findMany({
+        where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
+        include: { items: true },
+        orderBy: { grnNumber: 'desc' },
+      }),
+      db.warehouseZone.findMany({ orderBy: { code: 'asc' } }),
+    ]);
 
-    return dbNotes.map(mapInwardNote);
+    const allZones = dbZones.map(mapPrismaZone);
+    return dbNotes.map(n => mapInwardNote(n, allZones));
   } catch (error) {
     handlePrismaError('getInwardNotes', error);
   }
@@ -49,13 +77,18 @@ export async function getInwardNotes(includeDeleted = false, branchId?: string):
 export async function getDeletedInwardNotes(): Promise<MaterialInwardNote[]> {
   try {
     const db = requireDatabase();
-    const dbNotes = await db.materialInwardNote.findMany({
-      where: { isDeleted: true },
-      include: { items: true },
-      orderBy: { deletedAt: 'desc' },
-    });
+    await ensureLocationColumnsSchema(db);
+    const [dbNotes, dbZones] = await Promise.all([
+      db.materialInwardNote.findMany({
+        where: { isDeleted: true },
+        include: { items: true },
+        orderBy: { deletedAt: 'desc' },
+      }),
+      db.warehouseZone.findMany({ orderBy: { code: 'asc' } }),
+    ]);
+    const allZones = dbZones.map(mapPrismaZone);
     return dbNotes.map(n => ({
-      ...mapInwardNote(n),
+      ...mapInwardNote(n, allZones),
       isDeleted: true,
       deletedAt: n.deletedAt ? n.deletedAt.toISOString() : new Date().toISOString(),
     }));
@@ -67,17 +100,22 @@ export async function getDeletedInwardNotes(): Promise<MaterialInwardNote[]> {
 async function resolveCanonicalWarehouseInTx(
   tx: any,
   warehouseRef?: string | null,
-  branchId?: string | null
-): Promise<{ code: string; branchId?: string; branchName?: string }> {
-  const dbZones = await tx.warehouseZone.findMany({
-    orderBy: { code: 'asc' },
+  branchId?: string | null,
+  warehouseId?: string | null
+): Promise<{ warehouseId?: string; code: string; name?: string; branchId?: string; branchName?: string; racksCount: number }> {
+  const res = await resolveAndValidateWarehouseRackInTx(tx, {
+    warehouseId,
+    warehouseZone: warehouseRef,
+    branchId,
+    requireRack: false,
   });
-  const allZones = dbZones.map(mapPrismaZone);
-  const resolved = findZoneForReference(warehouseRef, allZones, branchId);
   return {
-    code: resolved?.code || (warehouseRef || '').trim() || allZones[0]?.code || 'Zone A',
-    branchId: resolved?.branchId,
-    branchName: resolved?.branchName,
+    warehouseId: res.warehouseId,
+    code: res.warehouseCode,
+    name: res.warehouseName,
+    branchId: res.warehouseBranchId,
+    branchName: res.warehouseBranchName,
+    racksCount: res.racksCount,
   };
 }
 
@@ -129,6 +167,8 @@ async function applyInwardStockSideEffects(
     receivedBy?: string | null;
     invoiceDate?: string | null;
     warehouse?: string | null;
+    warehouseId?: string | null;
+    warehouseName?: string | null;
     branchId?: string | null;
     branchName?: string | null;
   },
@@ -142,9 +182,14 @@ async function applyInwardStockSideEffects(
     unitCost?: number | null;
     sellingPrice?: number | null;
     batchNo?: string | null;
+    warehouseId?: string | null;
+    warehouseName?: string | null;
+    rackId?: string | null;
+    rackName?: string | null;
+    rackCode?: string | null;
   }>
 ) {
-  const zoneMeta = await resolveCanonicalWarehouseInTx(tx, note.warehouse, note.branchId);
+  const zoneMeta = await resolveCanonicalWarehouseInTx(tx, note.warehouse, note.branchId, note.warehouseId);
   const canonicalZoneCode = zoneMeta.code;
   const { branchId: resolvedBranchId, branchName: resolvedBranchName } = await resolveEffectiveBranchInTx(
     tx,
@@ -159,6 +204,15 @@ async function applyInwardStockSideEffects(
     const cleanSku = (item.sku || '').trim();
     const qty = Number(item.quantity);
     if (!cleanSku || qty <= 0) continue;
+
+    // Validate item's rack strictly belongs to the note's warehouse
+    const itemLoc = await resolveAndValidateWarehouseRackInTx(tx, {
+      warehouseId: zoneMeta.warehouseId || item.warehouseId,
+      warehouseZone: canonicalZoneCode,
+      rackId: item.rackId,
+      branchId: resolvedBranchId,
+      requireRack: Boolean(zoneMeta.warehouseId && zoneMeta.racksCount > 0),
+    });
 
     const batchNoVal =
       (item.batchNo || '').trim() ||
@@ -209,6 +263,11 @@ async function applyInwardStockSideEffects(
             price: sellingPriceVal > 0 ? sellingPriceVal : prod.price,
             taxRate: item.taxRate !== undefined && item.taxRate !== null ? taxRateVal : prod.taxRate,
             warehouseZone: canonicalZoneCode,
+            warehouseId: itemLoc.warehouseId || null,
+            warehouseName: itemLoc.warehouseName || null,
+            rackId: itemLoc.rackId || null,
+            rackName: itemLoc.rackName || null,
+            rackCode: itemLoc.rackCode || null,
             batchNo: batchNoVal,
             barcode: (!prod.barcode || prod.barcode.trim() === '' || prod.barcode === prod.sku) ? barcodeVal : prod.barcode,
             supplier: note.vendorName || prod.supplier || '',
@@ -234,6 +293,23 @@ async function applyInwardStockSideEffects(
         };
         if (prod.stock <= 0 || !prod.warehouseZone || prod.warehouseZone.trim() === '') {
           productUpdates.warehouseZone = canonicalZoneCode;
+          productUpdates.warehouseId = itemLoc.warehouseId || null;
+          productUpdates.warehouseName = itemLoc.warehouseName || null;
+          if (itemLoc.rackId) {
+            productUpdates.rackId = itemLoc.rackId;
+            productUpdates.rackName = itemLoc.rackName || null;
+            productUpdates.rackCode = itemLoc.rackCode || null;
+          }
+        } else {
+          if (!prod.warehouseId && itemLoc.warehouseId) {
+            productUpdates.warehouseId = itemLoc.warehouseId;
+            productUpdates.warehouseName = itemLoc.warehouseName || null;
+          }
+          if (!prod.rackId && itemLoc.rackId) {
+            productUpdates.rackId = itemLoc.rackId;
+            productUpdates.rackName = itemLoc.rackName || null;
+            productUpdates.rackCode = itemLoc.rackCode || null;
+          }
         }
         if (!prod.branchId && resolvedBranchId) {
           productUpdates.branchId = resolvedBranchId;
@@ -268,6 +344,11 @@ async function applyInwardStockSideEffects(
           stock: qty,
           minStock: 5,
           warehouseZone: canonicalZoneCode,
+          warehouseId: itemLoc.warehouseId || null,
+          warehouseName: itemLoc.warehouseName || null,
+          rackId: itemLoc.rackId || null,
+          rackName: itemLoc.rackName || null,
+          rackCode: itemLoc.rackCode || null,
           batchNo: batchNoVal,
           barcode: barcodeVal,
           supplier: note.vendorName || '',
@@ -292,6 +373,11 @@ async function applyInwardStockSideEffects(
         totalQuantity: qty,
         remainingQuantity: qty,
         warehouseZone: canonicalZoneCode,
+        warehouseId: itemLoc.warehouseId || null,
+        warehouseName: itemLoc.warehouseName || null,
+        rackId: itemLoc.rackId || null,
+        rackName: itemLoc.rackName || null,
+        rackCode: itemLoc.rackCode || null,
         status: 'in_stock',
         grnNumber: note.grnNumber,
         branchId: effectiveProdBranchId,
@@ -324,9 +410,15 @@ async function applyInwardStockSideEffects(
         productName: effectiveProdName,
         qtyDelta: qty,
         toZone: canonicalZoneCode,
+        warehouseId: itemLoc.warehouseId || null,
+        warehouseName: itemLoc.warehouseName || null,
+        rackId: itemLoc.rackId || null,
+        rackName: itemLoc.rackName || null,
+        rackCode: itemLoc.rackCode || null,
+        toRackName: itemLoc.rackName || null,
         branchId: effectiveProdBranchId,
         branchName: effectiveProdBranchName,
-        timestamp: new Date().toISOString(),
+        timestamp: new Date(),
         operator: note.receivedBy || 'Store Staff',
         referenceNo: note.grnNumber,
         batchNo: batchNoVal,
@@ -368,10 +460,12 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
     }
   }
 
+  // Keep distinct rows when the same SKU is directed into different racks
   const consolidatedMap = new Map<string, typeof noteData.items[0]>();
   for (const item of (noteData.items || [])) {
     const cleanSku = (item.sku || '').trim();
-    const key = cleanSku.toUpperCase();
+    const cleanRackId = (item.rackId || '').trim();
+    const key = cleanSku ? `${cleanSku.toUpperCase()}::${cleanRackId}` : '';
     if (!key) continue;
     const itemTotal =
       item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total))
@@ -402,7 +496,8 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
 
   try {
     const db = requireDatabase();
-    await ensureProductSchema();
+    await ensureLocationColumnsSchema(db);
+    await ensureProductSchema(db);
     await ensureBatchSchema(db);
     await ensureRecycleBinSchema(db);
 
@@ -417,7 +512,12 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
         throw err;
       }
 
-      const zoneMeta = await resolveCanonicalWarehouseInTx(tx, warehouse, noteData.branchId);
+      const zoneMeta = await resolveCanonicalWarehouseInTx(
+        tx,
+        warehouse,
+        noteData.branchId,
+        noteData.warehouseId
+      );
       const { branchId: effectiveBranchId, branchName: effectiveBranchName } = await resolveEffectiveBranchInTx(
         tx,
         noteData.branchId,
@@ -425,6 +525,34 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
         zoneMeta.branchId,
         zoneMeta.branchName
       );
+
+      // Validate per-item rack selection against chosen GRN warehouse
+      const validatedItems: Array<typeof cleanItems[0] & {
+        resolvedWarehouseId?: string;
+        resolvedWarehouseName?: string;
+        resolvedRackId?: string;
+        resolvedRackName?: string;
+        resolvedRackCode?: string;
+      }> = [];
+
+      for (const item of cleanItems) {
+        const itemLoc = await resolveAndValidateWarehouseRackInTx(tx, {
+          warehouseId: zoneMeta.warehouseId,
+          warehouseZone: zoneMeta.code,
+          rackId: item.rackId,
+          branchId: effectiveBranchId,
+          requireRack: !isDraft && Boolean(zoneMeta.warehouseId && zoneMeta.racksCount > 0),
+          requireRackEvenIfEmpty: !isDraft && Boolean(noteData.warehouseId),
+        });
+        validatedItems.push({
+          ...item,
+          resolvedWarehouseId: itemLoc.warehouseId,
+          resolvedWarehouseName: itemLoc.warehouseName,
+          resolvedRackId: itemLoc.rackId,
+          resolvedRackName: itemLoc.rackName,
+          resolvedRackCode: itemLoc.rackCode,
+        });
+      }
 
       const createdNote = await tx.materialInwardNote.create({
         data: {
@@ -434,6 +562,8 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
           vendorName,
           invoiceDate,
           warehouse: zoneMeta.code,
+          warehouseId: zoneMeta.warehouseId || null,
+          warehouseName: zoneMeta.name || null,
           status,
           totalValue: Number(totalValue) || 0,
           receivedBy: noteData.receivedBy || 'Store Staff',
@@ -443,7 +573,7 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
           branchId: effectiveBranchId || null,
           branchName: effectiveBranchName || null,
           items: {
-            create: cleanItems.map(item => ({
+            create: validatedItems.map(item => ({
               sku: item.sku,
               name: item.name || item.sku,
               quantity: Number(item.quantity),
@@ -453,6 +583,11 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
               expiryDate: item.expiryDate || '2035-12-31',
               taxRate: Number(item.taxRate || 0),
               total: Number(item.total) || 0,
+              warehouseId: item.resolvedWarehouseId || zoneMeta.warehouseId || null,
+              warehouseName: item.resolvedWarehouseName || zoneMeta.name || null,
+              rackId: item.resolvedRackId || null,
+              rackName: item.resolvedRackName || null,
+              rackCode: item.resolvedRackCode || null,
             })),
           },
         },
@@ -468,10 +603,19 @@ export async function createInwardNote(noteData: Omit<MaterialInwardNote, 'id'>)
             receivedBy: createdNote.receivedBy,
             invoiceDate: createdNote.invoiceDate,
             warehouse: createdNote.warehouse,
+            warehouseId: createdNote.warehouseId,
+            warehouseName: createdNote.warehouseName,
             branchId: createdNote.branchId,
             branchName: createdNote.branchName,
           },
-          cleanItems
+          validatedItems.map(item => ({
+            ...item,
+            warehouseId: item.resolvedWarehouseId || zoneMeta.warehouseId,
+            warehouseName: item.resolvedWarehouseName || zoneMeta.name,
+            rackId: item.resolvedRackId,
+            rackName: item.resolvedRackName,
+            rackCode: item.resolvedRackCode,
+          }))
         );
       }
 
@@ -490,7 +634,8 @@ export async function updateInwardNoteService(
 ): Promise<MaterialInwardNote | null> {
   try {
     const db = requireDatabase();
-    await ensureProductSchema();
+    await ensureLocationColumnsSchema(db);
+    await ensureProductSchema(db);
     await ensureBatchSchema(db);
     await ensureRecycleBinSchema(db);
 
@@ -503,13 +648,50 @@ export async function updateInwardNoteService(
 
       const wasDraft = existing.status === 'draft';
       const nowCompleted = updates.status === 'completed';
-      let canonicalWarehouse = updates.warehouse;
-      if (updates.warehouse !== undefined) {
-        const zMeta = await resolveCanonicalWarehouseInTx(tx, updates.warehouse, existing.branchId);
-        canonicalWarehouse = zMeta.code;
-      }
+      const targetWhRef = updates.warehouse !== undefined ? updates.warehouse : existing.warehouse;
+      const targetWhId = updates.warehouseId !== undefined ? updates.warehouseId : existing.warehouseId;
 
+      const zMeta = await resolveCanonicalWarehouseInTx(
+        tx,
+        targetWhRef,
+        existing.branchId,
+        targetWhId
+      );
+
+      let validatedItemsPayload: any[] | undefined;
       if (wasDraft && Array.isArray(updates.items)) {
+        validatedItemsPayload = [];
+        for (const item of updates.items) {
+          const itemLoc = await resolveAndValidateWarehouseRackInTx(tx, {
+            warehouseId: zMeta.warehouseId,
+            warehouseZone: zMeta.code,
+            rackId: item.rackId,
+            branchId: existing.branchId,
+            requireRack: nowCompleted && Boolean(zMeta.warehouseId && zMeta.racksCount > 0),
+            requireRackEvenIfEmpty: nowCompleted && Boolean(targetWhId),
+          });
+          validatedItemsPayload.push({
+            sku: (item.sku || '').trim(),
+            name: (item.name || item.sku || '').trim(),
+            category: item.category,
+            unit: item.unit,
+            quantity: Number(item.quantity),
+            unitCost: Number(item.unitCost) || 0,
+            sellingPrice: item.sellingPrice != null ? Number(item.sellingPrice) : null,
+            batchNo: item.batchNo,
+            expiryDate: item.expiryDate || '2035-12-31',
+            taxRate: Number(item.taxRate || 0),
+            total:
+              item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total))
+                ? Number(item.total)
+                : Number(item.quantity || 0) * Number(item.unitCost || 0) || 0,
+            warehouseId: itemLoc.warehouseId || zMeta.warehouseId || null,
+            warehouseName: itemLoc.warehouseName || zMeta.name || null,
+            rackId: itemLoc.rackId || null,
+            rackName: itemLoc.rackName || null,
+            rackCode: itemLoc.rackCode || null,
+          });
+        }
         await tx.materialInwardNoteItem.deleteMany({ where: { inwardNoteId: id } });
       }
 
@@ -519,28 +701,32 @@ export async function updateInwardNoteService(
           grnNumber: updates.grnNumber,
           vendorName: updates.vendorName,
           poNumber: updates.poNumber,
-          warehouse: canonicalWarehouse,
+          warehouse: updates.warehouse !== undefined || updates.warehouseId !== undefined ? zMeta.code : undefined,
+          warehouseId: updates.warehouse !== undefined || updates.warehouseId !== undefined ? (zMeta.warehouseId || null) : undefined,
+          warehouseName: updates.warehouse !== undefined || updates.warehouseId !== undefined ? (zMeta.name || null) : undefined,
           invoiceDate: updates.invoiceDate,
           status: updates.status,
           totalValue: updates.totalValue !== undefined ? Number(updates.totalValue) : undefined,
           notes: updates.notes,
           receivedBy: updates.receivedBy,
-          ...(wasDraft && Array.isArray(updates.items)
+          ...(wasDraft && validatedItemsPayload
             ? {
                 items: {
-                  create: updates.items.map(item => ({
-                    sku: (item.sku || '').trim(),
-                    name: (item.name || item.sku || '').trim(),
-                    quantity: Number(item.quantity),
-                    unitCost: Number(item.unitCost) || 0,
-                    sellingPrice: item.sellingPrice != null ? Number(item.sellingPrice) : null,
+                  create: validatedItemsPayload.map(item => ({
+                    sku: item.sku,
+                    name: item.name,
+                    quantity: item.quantity,
+                    unitCost: item.unitCost,
+                    sellingPrice: item.sellingPrice,
                     batchNo: item.batchNo,
-                    expiryDate: item.expiryDate || '2035-12-31',
-                    taxRate: Number(item.taxRate || 0),
-                    total:
-                      item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total))
-                        ? Number(item.total)
-                        : Number(item.quantity || 0) * Number(item.unitCost || 0) || 0,
+                    expiryDate: item.expiryDate,
+                    taxRate: item.taxRate,
+                    total: item.total,
+                    warehouseId: item.warehouseId,
+                    warehouseName: item.warehouseName,
+                    rackId: item.rackId,
+                    rackName: item.rackName,
+                    rackCode: item.rackCode,
                   })),
                 },
               }
@@ -550,9 +736,10 @@ export async function updateInwardNoteService(
       });
 
       if (wasDraft && nowCompleted) {
-        const itemsToApply = Array.isArray(updates.items) && updates.items.length > 0
-          ? updates.items
-          : updated.items;
+        const itemsToApply =
+          validatedItemsPayload && validatedItemsPayload.length > 0
+            ? validatedItemsPayload
+            : updated.items;
         if (itemsToApply.length > 0) {
           await applyInwardStockSideEffects(
             tx,
@@ -562,6 +749,8 @@ export async function updateInwardNoteService(
               receivedBy: updates.receivedBy || updated.receivedBy,
               invoiceDate: updated.invoiceDate,
               warehouse: updated.warehouse,
+              warehouseId: updated.warehouseId,
+              warehouseName: updated.warehouseName,
               branchId: updated.branchId,
               branchName: updated.branchName,
             },

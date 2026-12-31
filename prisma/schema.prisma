@@ -39,6 +39,11 @@ model Product {
   stock         Int
   minStock      Int       @map("min_stock")
   warehouseZone String    @map("warehouse_zone")
+  warehouseId   String?   @map("warehouse_id")
+  warehouseName String?   @map("warehouse_name")
+  rackId        String?   @map("rack_id")
+  rackName      String?   @map("rack_name")
+  rackCode      String?   @map("rack_code")
   batchNo       String?   @map("batch_no")
   barcode       String?   @unique
   imageUrl      String?   @map("image_url")
@@ -55,6 +60,7 @@ model Product {
   deletedAt     DateTime? @map("deleted_at")
   deletedBy     String?   @map("deleted_by")
 
+  @@index([warehouseId, rackId])
   @@map("products")
 }
 
@@ -136,35 +142,42 @@ model MaterialInwardNote {
   poNumber    String?                  @map("po_number")
   vendorName  String                   @map("vendor_name")
   invoiceDate String?                  @map("invoice_date")
-  warehouse   String?
-  branchId    String?                  @map("branch_id")
-  branchName  String?                  @map("branch_name")
-  status      String                   @default("completed")
-  totalValue  Float                    @default(0.0) @map("total_value")
-  receivedBy  String?                  @map("received_by")
-  timestamp   String?
-  notes       String?
-  isDeleted   Boolean                  @default(false) @map("is_deleted")
-  deletedAt   DateTime?                @map("deleted_at")
-  deletedBy   String?                  @map("deleted_by")
-  items       MaterialInwardNoteItem[]
+  warehouse     String?
+  warehouseId   String?                  @map("warehouse_id")
+  warehouseName String?                  @map("warehouse_name")
+  branchId      String?                  @map("branch_id")
+  branchName    String?                  @map("branch_name")
+  status        String                   @default("completed")
+  totalValue    Float                    @default(0.0) @map("total_value")
+  receivedBy    String?                  @map("received_by")
+  timestamp     String?
+  notes         String?
+  isDeleted     Boolean                  @default(false) @map("is_deleted")
+  deletedAt     DateTime?                @map("deleted_at")
+  deletedBy     String?                  @map("deleted_by")
+  items         MaterialInwardNoteItem[]
 
   @@map("material_inward_notes")
 }
 
 model MaterialInwardNoteItem {
-  id           String             @id @default(uuid())
-  sku          String
-  name         String
-  quantity     Int
-  unitCost     Float              @map("unit_cost")
-  sellingPrice Float?             @map("selling_price")
-  batchNo      String?            @map("batch_no")
-  expiryDate   String?            @map("expiry_date")
-  taxRate      Float              @map("tax_rate")
-  total        Float
-  inwardNoteId String             @map("inward_note_id")
-  inwardNote   MaterialInwardNote @relation(fields: [inwardNoteId], references: [id], onDelete: Cascade)
+  id            String             @id @default(uuid())
+  sku           String
+  name          String
+  quantity      Int
+  unitCost      Float              @map("unit_cost")
+  sellingPrice  Float?             @map("selling_price")
+  batchNo       String?            @map("batch_no")
+  expiryDate    String?            @map("expiry_date")
+  taxRate       Float              @map("tax_rate")
+  total         Float
+  warehouseId   String?            @map("warehouse_id")
+  warehouseName String?            @map("warehouse_name")
+  rackId        String?            @map("rack_id")
+  rackName      String?            @map("rack_name")
+  rackCode      String?            @map("rack_code")
+  inwardNoteId  String             @map("inward_note_id")
+  inwardNote    MaterialInwardNote @relation(fields: [inwardNoteId], references: [id], onDelete: Cascade)
 
   @@map("material_inward_note_items")
 }
@@ -327,6 +340,11 @@ model InventoryBatch {
   totalQuantity     Int      @map("total_quantity")
   remainingQuantity Int      @map("remaining_quantity")
   warehouseZone     String?  @map("warehouse_zone")
+  warehouseId       String?  @map("warehouse_id")
+  warehouseName     String?  @map("warehouse_name")
+  rackId            String?  @map("rack_id")
+  rackName          String?  @map("rack_name")
+  rackCode          String?  @map("rack_code")
   status            String   @default("in_stock")
   grnNumber         String?  @map("grn_number")
   branchId          String?  @map("branch_id")
@@ -334,6 +352,7 @@ model InventoryBatch {
   createdAt         DateTime @default(now()) @map("created_at")
 
   @@index([sku, warehouseZone])
+  @@index([warehouseId, rackId])
   @@map("inventory_batches")
 }
 
@@ -393,20 +412,28 @@ model AuditLog {
 }
 
 model StockMovement {
-  id          String   @id @default(uuid())
-  type        String // e.g. 'inward_grn', 'pos_sale', 'stock_adjustment', 'zone_transfer', 'return'
-  sku         String
-  productName String   @map("product_name")
-  qtyDelta    Int      @map("qty_delta")
-  fromZone    String?  @map("from_zone")
-  toZone      String?  @map("to_zone")
-  branchId    String?  @map("branch_id")
-  branchName  String?  @map("branch_name")
-  timestamp   DateTime @default(now())
-  operator    String?
-  referenceNo String?  @map("reference_no")
-  batchNo     String?  @map("batch_no")
+  id            String   @id @default(uuid())
+  type          String // e.g. 'inward_grn', 'pos_sale', 'stock_adjustment', 'zone_transfer', 'return'
+  sku           String
+  productName   String   @map("product_name")
+  qtyDelta      Int      @map("qty_delta")
+  fromZone      String?  @map("from_zone")
+  toZone        String?  @map("to_zone")
+  warehouseId   String?  @map("warehouse_id")
+  warehouseName String?  @map("warehouse_name")
+  rackId        String?  @map("rack_id")
+  rackName      String?  @map("rack_name")
+  rackCode      String?  @map("rack_code")
+  fromRackName  String?  @map("from_rack_name")
+  toRackName    String?  @map("to_rack_name")
+  branchId      String?  @map("branch_id")
+  branchName    String?  @map("branch_name")
+  timestamp     DateTime @default(now())
+  operator      String?
+  referenceNo   String?  @map("reference_no")
+  batchNo       String?  @map("batch_no")
 
+  @@index([warehouseId, rackId])
   @@map("stock_movements")
 }
 

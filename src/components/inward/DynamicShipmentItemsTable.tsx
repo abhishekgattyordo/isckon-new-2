@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Plus, Trash2, Layers, Search, ChevronDown, X } from 'lucide-react';
+import { WarehouseRack } from '@/types';
 
 export interface ShipmentItemRow {
   id: string;
@@ -10,6 +11,11 @@ export interface ShipmentItemRow {
   category?: string;
   unit?: string;
   isCatalogMatched?: boolean;
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
   quantity: number | '';
   unitCost: number | '';
   sellingPrice: number | '';
@@ -39,6 +45,12 @@ export interface DynamicShipmentItemsTableProps {
   categories?: { id: string; name: string }[];
   /** Active branch ID for branch-scoped lookup */
   branchId?: string;
+  /** Selected destination warehouse ID for rack filtering */
+  warehouseId?: string;
+  /** Racks belonging strictly to the selected destination warehouse */
+  warehouseRacks?: WarehouseRack[];
+  /** Loading state for racks */
+  isLoadingRacks?: boolean;
   /** Optional auth header builder for protected catalog lookup requests */
   getAuthHeaders?: (extra?: Record<string, string>) => Record<string, string>;
   /** Optional lookup handler when a SKU is selected */
@@ -69,6 +81,9 @@ export const createEmptyRow = (): ShipmentItemRow => ({
   id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
   sku: '',
   description: '',
+  rackId: '',
+  rackName: '',
+  rackCode: '',
   quantity: 1,
   unitCost: '',
   sellingPrice: '',
@@ -385,6 +400,9 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
   availableProducts = [],
   categories = [],
   branchId,
+  warehouseId,
+  warehouseRacks = [],
+  isLoadingRacks = false,
   getAuthHeaders,
   onSkuLookup,
   initialRows,
@@ -403,6 +421,26 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
 
   // Track which row has the active dropdown open to elevate its z-index
   const [activeDropdownRowId, setActiveDropdownRowId] = useState<string | null>(null);
+
+  const scopedWarehouseRacks = useMemo(
+    () => (warehouseRacks || []).filter(r => !warehouseId || r.warehouseId === warehouseId),
+    [warehouseRacks, warehouseId]
+  );
+
+  // Clear stale row rack selections when the selected warehouse changes
+  const prevWarehouseIdRef = useRef<string | undefined>(warehouseId);
+  useEffect(() => {
+    if (prevWarehouseIdRef.current !== warehouseId) {
+      prevWarehouseIdRef.current = warehouseId;
+      setRows(prev =>
+        prev.map(row =>
+          row.rackId || row.rackName || row.rackCode
+            ? { ...row, rackId: '', rackName: '', rackCode: '' }
+            : row
+        )
+      );
+    }
+  }, [warehouseId]);
 
   // Calculate row total dynamically: (Unit Cost * Qty) + (Tax % applied)
   const calculateRowTotal = (
@@ -470,6 +508,9 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
                 category: undefined,
                 unit: undefined,
                 isCatalogMatched: false,
+                rackId: '',
+                rackName: '',
+                rackCode: '',
                 unitCost: '',
                 sellingPrice: '',
                 batchNo: '',
@@ -484,11 +525,19 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
       }
 
       const normSku = selectedSku.trim().toUpperCase();
+      const targetRow = rows.find(r => r.id === rowId);
+      const targetRackId = (targetRow?.rackId || '').trim();
 
-      // Check if this SKU is already added in another row in the table
-      const duplicateIndex = rows.findIndex(
-        r => r.id !== rowId && r.sku && r.sku.trim().toUpperCase() === normSku
-      );
+      // Only consolidate when another row already targets the exact same SKU AND the exact same selected rack
+      const duplicateIndex = targetRackId
+        ? rows.findIndex(
+            r =>
+              r.id !== rowId &&
+              r.sku &&
+              r.sku.trim().toUpperCase() === normSku &&
+              (r.rackId || '').trim() === targetRackId
+          )
+        : -1;
 
       let matchedProd: SkuProductInfo | null | undefined = null;
       if (onSkuLookup) {
@@ -654,13 +703,20 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
         )}
       </div>
 
+      {!readOnly && warehouseId && !isLoadingRacks && scopedWarehouseRacks.length === 0 && (
+        <div className="mx-6 mt-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs font-mono text-amber-800 dark:text-amber-300">
+          Selected warehouse has no racks configured yet. Add at least one rack in Warehouse & Zone Config before committing this GRN.
+        </div>
+      )}
+
       {/* Clean Table Grid Container */}
       <div className="overflow-x-auto overflow-y-visible">
-        <div className="min-w-[960px]">
+        <div className="min-w-[1140px]">
           {/* Explicit Table Column Headers */}
-          <div className="grid grid-cols-[22%_22%_8%_10%_10%_8%_20%] gap-3 px-6 py-3.5 bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono items-center">
+          <div className="grid grid-cols-[19%_19%_17%_7%_9%_9%_7%_13%] gap-3 px-6 py-3.5 bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono items-center">
             <div>SKU SEARCH LOOKUP</div>
             <div>PRODUCT DESCRIPTION / TITLE</div>
+            <div>STORAGE RACK *</div>
             <div className="text-center">QTY</div>
             <div className="text-right">UNIT COST ({currencySymbol})</div>
             <div className="text-right">RETAIL PRICE ({currencySymbol})</div>
@@ -676,7 +732,7 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
               return (
                 <div
                   key={row.id}
-                  className={`grid grid-cols-[22%_22%_8%_10%_10%_8%_20%] gap-3 px-6 py-3.5 items-center hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors relative ${
+                  className={`grid grid-cols-[19%_19%_17%_7%_9%_9%_7%_13%] gap-3 px-6 py-3.5 items-center hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors relative ${
                     isDropdownActive ? 'z-40' : 'z-10'
                   }`}
                 >
@@ -738,7 +794,58 @@ export const DynamicShipmentItemsTable: React.FC<DynamicShipmentItemsTableProps>
                     )}
                   </div>
 
-                  {/* 3. Qty (8%) */}
+                  {/* 3. Storage Rack Selection (17%) */}
+                  <div>
+                    {readOnly ? (
+                      <div className="w-full h-10.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+                        {row.rackName ? `${row.rackName}${row.rackCode ? ` (${row.rackCode})` : ''}` : '—'}
+                      </div>
+                    ) : (
+                      <select
+                        required={Boolean(row.sku)}
+                        disabled={!warehouseId || isLoadingRacks || scopedWarehouseRacks.length === 0}
+                        value={row.rackId || ''}
+                        onChange={e => {
+                          const picked = scopedWarehouseRacks.find(r => r.id === e.target.value);
+                          setRows(prev =>
+                            prev.map(r =>
+                              r.id === row.id
+                                ? {
+                                    ...r,
+                                    rackId: picked?.id || '',
+                                    rackName: picked?.name || '',
+                                    rackCode: picked?.code || ''
+                                  }
+                                : r
+                            )
+                          );
+                        }}
+                        className={`w-full h-10.5 px-2.5 rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-transparent transition-all disabled:opacity-60 cursor-pointer ${
+                          row.sku && !row.rackId
+                            ? 'border-amber-400 dark:border-amber-600'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                        title="Select target rack within the chosen warehouse"
+                      >
+                        <option value="">
+                          {!warehouseId
+                            ? 'Select warehouse first'
+                            : isLoadingRacks
+                            ? 'Loading racks...'
+                            : scopedWarehouseRacks.length === 0
+                            ? 'No racks in warehouse'
+                            : 'Select rack *'}
+                        </option>
+                        {scopedWarehouseRacks.map(rk => (
+                          <option key={rk.id} value={rk.id}>
+                            {rk.name} ({rk.code})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* 4. Qty (7%) */}
                   <div>
                     <input
                       type="number"

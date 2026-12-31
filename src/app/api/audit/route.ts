@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuditLogs, createAuditLog, getStockMovements, createStockMovement } from '@/lib/services/auditService';
 import { formatApiError } from '@/lib/prisma';
+import { getSessionFromRequest, isSameOriginRequest } from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
+    }
+
     const url = new URL(req.url);
     const branchId = url.searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
     const [logs, movements] = await Promise.all([
@@ -26,6 +32,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isSameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
     const body = await req.json();
 
     if (body.isMovement || body.type === 'movement') {

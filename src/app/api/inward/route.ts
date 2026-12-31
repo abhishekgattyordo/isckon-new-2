@@ -14,6 +14,10 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
+    }
     const { searchParams } = new URL(req.url);
     const includeDeleted = searchParams.get('includeDeleted') === 'true';
     const branchId = searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
@@ -34,6 +38,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
     }
     const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
+    }
     const body = await req.json();
     if (body.action === 'restore' && body.id) {
       const success = await restoreInwardNoteService(body.id);
@@ -44,7 +51,7 @@ export async function POST(req: NextRequest) {
     }
     const payload = {
       ...body,
-      receivedBy: body?.receivedBy || session?.email || 'Store Staff',
+      receivedBy: body?.receivedBy || session.email || 'Store Staff',
     };
     const inwardNote = await createInwardNote(payload);
     return NextResponse.json({ success: true, inwardNote, dbConnected: true }, { status: 201 });
@@ -60,13 +67,16 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
     }
     const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
+    }
     const body = await req.json();
     if (!body.id) {
       return NextResponse.json({ success: false, error: 'Inward Note ID is required' }, { status: 400 });
     }
     const payload = {
       ...body,
-      ...(body.receivedBy ? {} : session?.email ? { receivedBy: session.email } : {}),
+      ...(body.receivedBy ? {} : session.email ? { receivedBy: session.email } : {}),
     };
     const inwardNote = await updateInwardNoteService(body.id, payload);
     if (!inwardNote) {
@@ -83,6 +93,10 @@ export async function DELETE(req: NextRequest) {
   try {
     if (!isSameOriginRequest(req)) {
       return NextResponse.json({ success: false, error: 'Invalid request origin.' }, { status: 403 });
+    }
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
     }
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');

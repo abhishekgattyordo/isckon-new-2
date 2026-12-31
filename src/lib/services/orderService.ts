@@ -2,6 +2,7 @@ import { requireDatabase, handlePrismaError } from '../prisma';
 import { POSOrder } from '../../types';
 import { deductBatchesInTransaction, isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
 import { archiveToRecycleBin, ensureRecycleBinSchema } from './recycleArchive';
+import { ensureLocationColumnsSchema } from './zoneService';
 
 function mapOrder(o: any): POSOrder {
   return {
@@ -110,6 +111,7 @@ export async function createOrder(
 
   try {
     const db = requireDatabase();
+    await ensureLocationColumnsSchema(db);
     const dbOrder = await db.$transaction(async tx => {
       if (isStallOrder) {
         let targetEventId = eventId;
@@ -430,9 +432,11 @@ export async function createOrder(
             batchId: item.batchId || undefined,
           };
         });
-        await deductBatchesInTransaction(tx, batchDeductionItems, effectiveOrderBranchId);
-
-        const runningStockByProdId = new Map<string, number>();
+        const deductedLocations = await deductBatchesInTransaction(
+          tx,
+          batchDeductionItems,
+          effectiveOrderBranchId
+        );
 
         for (let idx = 0; idx < newOrder.items.length; idx++) {
           const cartItem = newOrder.items[idx];
@@ -440,6 +444,7 @@ export async function createOrder(
           if (!prod) continue;
 
           const qty = Math.max(0, Number(cartItem.quantity || 0));
+          const loc = deductedLocations.get((prod.sku || '').trim().toUpperCase());
 
           const postBatches = await tx.inventoryBatch.findMany({
             where: {
@@ -467,9 +472,15 @@ export async function createOrder(
                 type: 'pos_sale',
                 qtyDelta: -qty,
                 fromZone: prod.warehouseZone || undefined,
+                warehouseId: loc?.warehouseId || prod.warehouseId || null,
+                warehouseName: loc?.warehouseName || prod.warehouseName || null,
+                rackId: loc?.rackId || prod.rackId || null,
+                rackName: loc?.rackName || prod.rackName || null,
+                rackCode: loc?.rackCode || prod.rackCode || null,
+                fromRackName: loc?.rackName || prod.rackName || null,
                 operator: newOrder.cashierName || 'Cashier',
                 referenceNo: newOrder.orderNumber,
-                batchNo: prod.batchNo || undefined,
+                batchNo: loc?.batchNo || prod.batchNo || undefined,
                 branchId: prod.branchId || effectiveOrderBranchId || null,
                 branchName: prod.branchName || effectiveOrderBranchName || null,
               },

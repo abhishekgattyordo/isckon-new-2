@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
-import { Product, StockStatus } from '../../types';
+import { Product, StockStatus, WarehouseRack, WarehouseZone } from '../../types';
 import { ProductDetailModal } from './ProductDetailModal';
 import {
   Search,
@@ -396,7 +396,7 @@ const CategorySearchDropdown: React.FC<CategorySearchDropdownProps> = ({
 };
 
 export const ProductManagement: React.FC = () => {
-  const { user, products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, updateBatchPricing, currentBranch, suppliers, categories: dbCategories, addCategory } = useERP();
+  const { user, products, addProduct, updateProduct, deleteProduct, zones, quickNotification, batches, updateBatchPricing, currentBranch, suppliers, categories: dbCategories, addCategory, getAuthHeaders } = useERP();
   
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [searchQuery, setSearchQuery] = useState('');
@@ -420,6 +420,9 @@ export const ProductManagement: React.FC = () => {
   // Drawer state (null = closed, 'new' = create, Product = edit)
   const [activeDrawer, setActiveDrawer] = useState<'new' | Product | null>(null);
 
+  const getZoneDisplayName = (zone?: WarehouseZone) =>
+    (zone?.warehouseName || zone?.name || zone?.code || '').trim();
+
   // Form state for new/edit
   const [formData, setFormData] = useState<Partial<Product>>({
     sku: '',
@@ -430,6 +433,11 @@ export const ProductManagement: React.FC = () => {
     stock: '' as any,
     minStock: '' as any,
     warehouseZone: zones[0]?.code || 'ZA-01',
+    warehouseId: zones[0]?.id || '',
+    warehouseName: getZoneDisplayName(zones[0]),
+    rackId: '',
+    rackName: '',
+    rackCode: '',
     batchNo: '',
     barcode: '',
     imageUrl: '',
@@ -439,15 +447,98 @@ export const ProductManagement: React.FC = () => {
     description: ''
   });
 
-  useEffect(() => {
-    if (
-      activeDrawer === 'new' &&
-      zones.length > 0 &&
-      !findZoneForReference(formData.warehouseZone, zones, currentBranch?.id)
-    ) {
-      setFormData(prev => ({ ...prev, warehouseZone: zones[0].code }));
+  const [drawerRacks, setDrawerRacks] = useState<WarehouseRack[]>([]);
+  const [isLoadingDrawerRacks, setIsLoadingDrawerRacks] = useState(false);
+  const [rackFetchError, setRackFetchError] = useState('');
+
+  const selectedDrawerZone = useMemo(() => {
+    if (!zones || zones.length === 0) return undefined;
+    if (formData.warehouseId) {
+      const byId = zones.find(z => z.id === formData.warehouseId);
+      if (byId) return byId;
     }
-  }, [activeDrawer, zones, formData.warehouseZone, currentBranch?.id]);
+    return (
+      findZoneForReference(formData.warehouseZone, zones, formData.branchId || currentBranch?.id) ||
+      zones[0]
+    );
+  }, [zones, formData.warehouseId, formData.warehouseZone, formData.branchId, currentBranch?.id]);
+
+  useEffect(() => {
+    if (activeDrawer === 'new' && zones.length > 0 && !formData.warehouseId) {
+      const defaultZone =
+        findZoneForReference(formData.warehouseZone, zones, currentBranch?.id) || zones[0];
+      if (defaultZone) {
+        setFormData(prev => ({
+          ...prev,
+          warehouseId: defaultZone.id,
+          warehouseName: getZoneDisplayName(defaultZone),
+          warehouseZone: defaultZone.code,
+          rackId: '',
+          rackName: '',
+          rackCode: ''
+        }));
+      }
+    }
+  }, [activeDrawer, zones, formData.warehouseId, formData.warehouseZone, currentBranch?.id]);
+
+  useEffect(() => {
+    if (!activeDrawer || !selectedDrawerZone?.id) {
+      setDrawerRacks([]);
+      setRackFetchError('');
+      setIsLoadingDrawerRacks(false);
+      return;
+    }
+
+    const whId = selectedDrawerZone.id;
+    const seededRacks = Array.isArray(selectedDrawerZone.racks)
+      ? selectedDrawerZone.racks.filter(r => r.warehouseId === whId)
+      : [];
+    setDrawerRacks(seededRacks);
+    setRackFetchError('');
+
+    let cancelled = false;
+    setIsLoadingDrawerRacks(true);
+    fetch(`/api/racks?warehouseId=${encodeURIComponent(whId)}`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+      cache: 'no-store'
+    })
+      .then(r => r.json().catch(() => ({})))
+      .then(data => {
+        if (cancelled) return;
+        if (data?.success && Array.isArray(data.racks)) {
+          const filteredRacks = (data.racks as WarehouseRack[]).filter(
+            r => r.warehouseId === whId
+          );
+          setDrawerRacks(filteredRacks);
+          setFormData(prev => {
+            if (!prev.rackId) return prev;
+            const matched = filteredRacks.find(r => r.id === prev.rackId);
+            if (!matched) {
+              return { ...prev, rackId: '', rackName: '', rackCode: '' };
+            }
+            if (prev.rackName !== matched.name || prev.rackCode !== matched.code) {
+              return { ...prev, rackName: matched.name, rackCode: matched.code };
+            }
+            return prev;
+          });
+        } else {
+          setRackFetchError(data?.error || 'Could not load racks for the selected warehouse.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRackFetchError('Unable to fetch racks from server.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingDrawerRacks(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDrawer, selectedDrawerZone?.id]);
 
   const categories = useMemo(() => {
     const cats = new Set([...products.map(p => p.category), ...(dbCategories || []).map(c => c.name)]);
@@ -531,6 +622,7 @@ export const ProductManagement: React.FC = () => {
     if (item === 'new') {
       const autoBarcode = generateEan13Barcode('890');
       const autoBatchNo = `BAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const defaultZone = zones[0];
       setFormData({
         sku: '',
         name: '',
@@ -540,7 +632,12 @@ export const ProductManagement: React.FC = () => {
         taxRate: '' as any,
         stock: '' as any,
         minStock: '' as any,
-        warehouseZone: zones[0]?.code || 'ZA-01',
+        warehouseZone: defaultZone?.code || 'ZA-01',
+        warehouseId: defaultZone?.id || '',
+        warehouseName: getZoneDisplayName(defaultZone),
+        rackId: '',
+        rackName: '',
+        rackCode: '',
         batchNo: autoBatchNo,
         barcode: autoBarcode,
         imageUrl: '',
@@ -550,18 +647,24 @@ export const ProductManagement: React.FC = () => {
         description: ''
       });
     } else {
-      const resolvedZoneCode =
-        findZoneForReference(item.warehouseZone, zones, item.branchId || currentBranch?.id)?.code ||
-        item.warehouseZone ||
-        zones[0]?.code ||
-        '';
       const activeBatch = getActiveBatch(item.sku, batches);
+      const resolvedZone =
+        (item.warehouseId ? zones.find(z => z.id === item.warehouseId) : undefined) ||
+        (activeBatch?.warehouseId ? zones.find(z => z.id === activeBatch.warehouseId) : undefined) ||
+        findZoneForReference(item.warehouseZone || activeBatch?.warehouseZone, zones, item.branchId || currentBranch?.id) ||
+        zones[0];
+      const resolvedZoneCode = resolvedZone?.code || item.warehouseZone || '';
       setFormData({
         ...item,
         price: getEffectiveProductPrice(item, batches),
         cost: activeBatch ? activeBatch.costPrice : item.cost,
         batchNo: getEffectiveBatchNo(item, batches) || item.batchNo,
         warehouseZone: resolvedZoneCode,
+        warehouseId: resolvedZone?.id || item.warehouseId || '',
+        warehouseName: resolvedZone ? getZoneDisplayName(resolvedZone) : (item.warehouseName || ''),
+        rackId: item.rackId || activeBatch?.rackId || '',
+        rackName: item.rackName || activeBatch?.rackName || '',
+        rackCode: item.rackCode || activeBatch?.rackCode || '',
         taxRate: item.taxRate ?? 5
       });
     }
@@ -571,9 +674,38 @@ export const ProductManagement: React.FC = () => {
   const handleSaveDrawer = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.sku) {
-      alert("Please provide at least SKU and Product Name.");
+      quickNotification('Missing Required Fields', 'Please provide both SKU Identifier and Product Title.', 'alert');
       return;
     }
+
+    if (!selectedDrawerZone) {
+      quickNotification('Warehouse Required', 'Please select a destination Warehouse.', 'alert');
+      return;
+    }
+
+    const selectedRack = drawerRacks.find(
+      r => r.id === formData.rackId && r.warehouseId === selectedDrawerZone.id
+    );
+    if (!selectedRack) {
+      quickNotification(
+        'Rack Selection Required',
+        drawerRacks.length === 0
+          ? 'This warehouse has no racks yet. Add a rack in Warehouse & Zone Config first.'
+          : 'Please select a valid Storage Rack belonging to the selected warehouse.',
+        'alert'
+      );
+      return;
+    }
+
+    const resolvedWarehouseName = getZoneDisplayName(selectedDrawerZone);
+    const resolvedLocation = {
+      warehouseZone: selectedDrawerZone.code,
+      warehouseId: selectedDrawerZone.id,
+      warehouseName: resolvedWarehouseName,
+      rackId: selectedRack.id,
+      rackName: selectedRack.name,
+      rackCode: selectedRack.code
+    };
 
     const stockVal = Number(formData.stock) || 0;
     const minVal = Number(formData.minStock) || 0;
@@ -594,6 +726,7 @@ export const ProductManagement: React.FC = () => {
       if (existing) {
         updateProduct(existing.id, {
           ...formData,
+          ...resolvedLocation,
           sku: formData.sku.trim(),
           name: formData.name.trim(),
           barcode: resolvedBarcode,
@@ -619,11 +752,7 @@ export const ProductManagement: React.FC = () => {
         taxRate: taxRateVal,
         stock: stockVal,
         minStock: minVal,
-        warehouseZone:
-          findZoneForReference(formData.warehouseZone, zones, currentBranch?.id)?.code ||
-          formData.warehouseZone ||
-          zones[0]?.code ||
-          'ZA-01',
+        ...resolvedLocation,
         batchNo: formData.batchNo || '',
         barcode: resolvedBarcode,
         imageUrl: formData.imageUrl || 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=500&auto=format&fit=crop&q=80',
@@ -636,6 +765,7 @@ export const ProductManagement: React.FC = () => {
     } else if (activeDrawer && typeof activeDrawer !== 'string') {
       updateProduct(activeDrawer.id, {
         ...formData,
+        ...resolvedLocation,
         sku: formData.sku ? formData.sku.trim() : undefined,
         name: formData.name ? formData.name.trim() : undefined,
         barcode: resolvedBarcode,
@@ -647,7 +777,7 @@ export const ProductManagement: React.FC = () => {
         status: computedStatus,
         syncActiveBatchPrice: true
       });
-      quickNotification('Product Updated', `Saved changes for ${formData.sku} (active batch pricing synced).`, 'success');
+      quickNotification('Product Updated', `Saved changes for ${formData.sku} (warehouse & rack synced).`, 'success');
     }
 
     setActiveDrawer(null);
@@ -686,8 +816,14 @@ export const ProductManagement: React.FC = () => {
           <button
             onClick={() => {
               const csv = [
-                ['SKU', 'Name', 'Category', 'Price (INR)', 'GST (%)', 'Cost (INR)', 'Stock', 'Zone', 'Barcode'].join(','),
-                ...filteredProducts.map(p => [p.sku, `"${p.name}"`, p.category, p.price, p.taxRate ?? 5, p.cost, p.stock, `"${p.warehouseZone}"`, p.barcode].join(','))
+                ['SKU', 'Name', 'Category', 'Price (INR)', 'GST (%)', 'Cost (INR)', 'Stock', 'Warehouse', 'Rack', 'Zone Code', 'Barcode'].join(','),
+                ...filteredProducts.map(p => {
+                  const rz = (p.warehouseId ? zones.find(z => z.id === p.warehouseId) : undefined) || findZoneForReference(p.warehouseZone, zones, p.branchId);
+                  const ab = getActiveBatch(p.sku, batches);
+                  const whLabel = p.warehouseName || ab?.warehouseName || (rz ? getZoneDisplayName(rz) : '') || p.warehouseZone || '';
+                  const rackLabel = p.rackName ? `${p.rackName}${p.rackCode ? ` (${p.rackCode})` : ''}` : ab?.rackName ? `${ab.rackName}${ab.rackCode ? ` (${ab.rackCode})` : ''}` : '';
+                  return [p.sku, `"${p.name}"`, p.category, p.price, p.taxRate ?? 5, p.cost, p.stock, `"${whLabel}"`, `"${rackLabel}"`, `"${p.warehouseZone}"`, p.barcode].join(',');
+                })
               ].join('\n');
               const blob = new Blob([csv], { type: 'text/csv' });
               const url = URL.createObjectURL(blob);
@@ -917,7 +1053,7 @@ export const ProductManagement: React.FC = () => {
                       <ArrowUpDown className="w-3 h-3" />
                     </div>
                   </th>
-                  <th className="p-4 sm:p-5 w-[14%] border-r border-b border-[#E5E7EB] dark:border-slate-800">Warehouse Zone</th>
+                  <th className="p-4 sm:p-5 w-[14%] border-r border-b border-[#E5E7EB] dark:border-slate-800">Warehouse & Rack</th>
                   <th className="p-4 sm:p-5 w-[12%] border-b border-[#E5E7EB] dark:border-slate-800 text-right">Actions</th>
                 </tr>
               </thead>
@@ -1004,16 +1140,36 @@ export const ProductManagement: React.FC = () => {
                         </td>
                         <td className="p-4 sm:p-5 border-r border-b border-[#E5E7EB] dark:border-slate-800 text-slate-600 dark:text-slate-400">
                           {(() => {
-                            const resolvedZone = findZoneForReference(prod.warehouseZone, zones, prod.branchId);
-                            const label = resolvedZone
-                              ? `${resolvedZone.code} • ${resolvedZone.name.split('—')[0].trim()}`
-                              : ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                            const activeB = getActiveBatch(prod.sku, batches);
+                            const resolvedZone =
+                              (prod.warehouseId ? zones.find(z => z.id === prod.warehouseId) : undefined) ||
+                              (activeB?.warehouseId ? zones.find(z => z.id === activeB.warehouseId) : undefined) ||
+                              findZoneForReference(prod.warehouseZone || activeB?.warehouseZone, zones, prod.branchId);
+                            const whName =
+                              prod.warehouseName ||
+                              activeB?.warehouseName ||
+                              (resolvedZone ? getZoneDisplayName(resolvedZone) : '') ||
+                              ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                            const rackName = prod.rackName || activeB?.rackName || '';
+                            const rackCode = prod.rackCode || activeB?.rackCode || '';
+                            const rackLabel = rackName ? `${rackName}${rackCode ? ` (${rackCode})` : ''}` : '';
                             return (
-                              <div
-                                className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate"
-                                title={resolvedZone ? `${resolvedZone.code} — ${resolvedZone.name}` : prod.warehouseZone}
-                              >
-                                {label}
+                              <div>
+                                <div
+                                  className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate"
+                                  title={resolvedZone ? `${whName} (${resolvedZone.code})` : whName}
+                                >
+                                  {whName}
+                                </div>
+                                {rackLabel ? (
+                                  <div className="text-[10px] font-mono font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5 truncate" title={rackLabel}>
+                                    Rack: {rackLabel}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                                    {resolvedZone?.code || prod.warehouseZone || 'No rack assigned'}
+                                  </div>
+                                )}
                               </div>
                             );
                           })()}
@@ -1118,12 +1274,24 @@ export const ProductManagement: React.FC = () => {
                           +{margin}% profit margin
                         </span>
                       </div>
-                      <span className="text-[10px] text-slate-400 text-right">
+                      <span className="text-[10px] text-slate-400 text-right truncate max-w-[125px]">
                         {(() => {
-                          const resolvedZone = findZoneForReference(prod.warehouseZone, zones, prod.branchId);
-                          return resolvedZone
-                            ? resolvedZone.code
-                            : ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                          const activeB = getActiveBatch(prod.sku, batches);
+                          const resolvedZone =
+                            (prod.warehouseId ? zones.find(z => z.id === prod.warehouseId) : undefined) ||
+                            findZoneForReference(prod.warehouseZone, zones, prod.branchId);
+                          const whLabel =
+                            prod.warehouseName ||
+                            activeB?.warehouseName ||
+                            (resolvedZone ? getZoneDisplayName(resolvedZone) : '') ||
+                            ((prod.warehouseZone || '').split('—')[0] || prod.warehouseZone || 'Main Floor');
+                          const rk = prod.rackName || activeB?.rackName || '';
+                          return (
+                            <>
+                              <span className="block truncate font-semibold text-slate-600 dark:text-slate-300">{whLabel}</span>
+                              {rk && <span className="block truncate text-indigo-600 dark:text-indigo-400 font-mono">Rack: {rk}</span>}
+                            </>
+                          );
                         })()}
                       </span>
                     </div>
@@ -1258,35 +1426,89 @@ export const ProductManagement: React.FC = () => {
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Category</label>
+                    <CategorySearchDropdown
+                      value={formData.category || ''}
+                      onChange={cat => setFormData({ ...formData, category: cat })}
+                      existingCategories={categories}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Category</label>
-                      <CategorySearchDropdown
-                        value={formData.category || ''}
-                        onChange={cat => setFormData({ ...formData, category: cat })}
-                        existingCategories={categories}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Warehouse Zone</label>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Warehouse <span className="text-rose-500">*</span>
+                      </label>
                       <select
-                        value={
-                          findZoneForReference(formData.warehouseZone, zones, formData.branchId || currentBranch?.id)?.code ||
-                          formData.warehouseZone ||
-                          zones[0]?.code ||
-                          ''
-                        }
-                        onChange={e => setFormData({ ...formData, warehouseZone: e.target.value })}
+                        required
+                        value={selectedDrawerZone?.id || ''}
+                        onChange={e => {
+                          const nextZone = zones.find(z => z.id === e.target.value);
+                          setFormData(prev => ({
+                            ...prev,
+                            warehouseId: nextZone?.id || '',
+                            warehouseName: getZoneDisplayName(nextZone),
+                            warehouseZone: nextZone?.code || '',
+                            rackId: '',
+                            rackName: '',
+                            rackCode: ''
+                          }));
+                        }}
                         className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       >
+                        {zones.length === 0 && <option value="">No warehouses available</option>}
                         {zones.map(z => (
-                          <option key={z.id} value={z.code}>
-                            {z.code} • {z.name}
+                          <option key={z.id} value={z.id}>
+                            {getZoneDisplayName(z)} ({z.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Storage Rack <span className="text-rose-500">*</span>
+                      </label>
+                      <select
+                        required
+                        disabled={!selectedDrawerZone?.id || isLoadingDrawerRacks || drawerRacks.length === 0}
+                        value={formData.rackId || ''}
+                        onChange={e => {
+                          const picked = drawerRacks.find(r => r.id === e.target.value);
+                          setFormData(prev => ({
+                            ...prev,
+                            rackId: picked?.id || '',
+                            rackName: picked?.name || '',
+                            rackCode: picked?.code || ''
+                          }));
+                        }}
+                        className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:opacity-60"
+                      >
+                        <option value="">
+                          {isLoadingDrawerRacks
+                            ? 'Loading racks...'
+                            : drawerRacks.length === 0
+                            ? 'No racks configured'
+                            : 'Select rack...'}
+                        </option>
+                        {drawerRacks.map(r => (
+                          <option key={r.id} value={r.id}>
+                            {r.name} ({r.code})
                           </option>
                         ))}
                       </select>
                     </div>
                   </div>
+
+                  {selectedDrawerZone && !isLoadingDrawerRacks && drawerRacks.length === 0 && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {rackFetchError || `No racks exist inside "${getZoneDisplayName(selectedDrawerZone)}". Add a rack in Warehouse & Zone Config before saving.`}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -1675,6 +1897,7 @@ export const ProductManagement: React.FC = () => {
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
                           <th className="pb-3 px-3">Batch Number / Edition</th>
+                          <th className="pb-3 px-3">Warehouse & Rack</th>
                           <th className="pb-3 px-3">FIFO Queue Position</th>
                           <th className="pb-3 px-3">Received Date</th>
                           <th className="pb-3 px-3">Unit Costs (Cost / Sell)</th>
@@ -1687,12 +1910,29 @@ export const ProductManagement: React.FC = () => {
                         {sortedBatches.map(batch => {
                           const activeIndex = activeBatchesSorted.findIndex(b => b.id === batch.id);
                           const isEditingThis = editingBatchId === batch.id;
-                          
+                          const batchZone =
+                            (batch.warehouseId ? zones.find(z => z.id === batch.warehouseId) : undefined) ||
+                            findZoneForReference(batch.warehouseZone, zones, batch.branchId);
+                          const batchWhName =
+                            batch.warehouseName ||
+                            (batchZone ? getZoneDisplayName(batchZone) : '') ||
+                            batch.warehouseZone ||
+                            '—';
+                          const batchRackLabel = batch.rackName
+                            ? `${batch.rackName}${batch.rackCode ? ` (${batch.rackCode})` : ''}`
+                            : '';
+
                           return (
                             <tr key={batch.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/50 transition-colors">
                               <td className="py-3 px-3">
                                 <div className="font-semibold text-slate-900 dark:text-white font-mono">{batch.batchNo}</div>
                                 <div className="text-[10px] text-slate-400 mt-0.5">{batch.edition || 'Standard Edition'}</div>
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="font-semibold text-slate-800 dark:text-slate-200">{batchWhName}</div>
+                                <div className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                  {batchRackLabel || 'No rack assigned'}
+                                </div>
                               </td>
                               <td className="py-3 px-3">
                                 {batch.remainingQuantity === 0 ? (

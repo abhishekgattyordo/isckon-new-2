@@ -1,6 +1,7 @@
 import { requireDatabase, handlePrismaError } from '../prisma';
 import { AuditLog, StockMovement } from '../../types';
 import { isGlobalBranchFilter, buildBranchMatchFilter } from './batchService';
+import { ensureLocationColumnsSchema } from './zoneService';
 
 export async function getAuditLogs(branchId?: string): Promise<AuditLog[]> {
   try {
@@ -76,6 +77,7 @@ export async function createAuditLog(
 export async function getStockMovements(branchId?: string): Promise<StockMovement[]> {
   try {
     const db = requireDatabase();
+    await ensureLocationColumnsSchema(db);
     const whereClause: any = {};
     if (!isGlobalBranchFilter(branchId)) {
       whereClause.OR = buildBranchMatchFilter(branchId);
@@ -94,6 +96,13 @@ export async function getStockMovements(branchId?: string): Promise<StockMovemen
       qtyDelta: m.qtyDelta,
       fromZone: m.fromZone || undefined,
       toZone: m.toZone || undefined,
+      warehouseId: m.warehouseId || undefined,
+      warehouseName: m.warehouseName || undefined,
+      rackId: m.rackId || undefined,
+      rackName: m.rackName || undefined,
+      rackCode: m.rackCode || undefined,
+      fromRackName: m.fromRackName || undefined,
+      toRackName: m.toRackName || undefined,
       branchId: m.branchId || undefined,
       branchName: m.branchName || undefined,
       timestamp: m.timestamp.toISOString(),
@@ -111,6 +120,7 @@ export async function createStockMovement(
 ): Promise<StockMovement> {
   try {
     const db = requireDatabase();
+    await ensureLocationColumnsSchema(db);
     const id = `mov-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const dbMov = await db.stockMovement.create({
       data: {
@@ -121,6 +131,13 @@ export async function createStockMovement(
         qtyDelta: Number(movData.qtyDelta),
         fromZone: movData.fromZone,
         toZone: movData.toZone,
+        warehouseId: movData.warehouseId || null,
+        warehouseName: movData.warehouseName || null,
+        rackId: movData.rackId || null,
+        rackName: movData.rackName || null,
+        rackCode: movData.rackCode || null,
+        fromRackName: movData.fromRackName || null,
+        toRackName: movData.toRackName || null,
         branchId: movData.branchId,
         branchName: movData.branchName,
         timestamp: new Date(),
@@ -138,6 +155,13 @@ export async function createStockMovement(
       qtyDelta: dbMov.qtyDelta,
       fromZone: dbMov.fromZone || undefined,
       toZone: dbMov.toZone || undefined,
+      warehouseId: dbMov.warehouseId || undefined,
+      warehouseName: dbMov.warehouseName || undefined,
+      rackId: dbMov.rackId || undefined,
+      rackName: dbMov.rackName || undefined,
+      rackCode: dbMov.rackCode || undefined,
+      fromRackName: dbMov.fromRackName || undefined,
+      toRackName: dbMov.toRackName || undefined,
       branchId: dbMov.branchId || undefined,
       branchName: dbMov.branchName || undefined,
       timestamp: dbMov.timestamp.toISOString(),

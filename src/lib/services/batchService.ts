@@ -1,9 +1,7 @@
 import { requireDatabase, isDbUnreachableError, handlePrismaError } from '../prisma';
 import { InventoryBatch, StockMovement } from '../../types';
 import { findZoneForReference } from '../warehouseUtils';
-import { mapPrismaZone } from './zoneService';
-
-let batchSchemaEnsured = true;
+import { mapPrismaZone, ensureLocationColumnsSchema } from './zoneService';
 
 export function isGlobalBranchFilter(branchId?: string | null): boolean {
   return !branchId || branchId === '*' || branchId === 'all-branches' || branchId === 'all' || branchId === 'branch-all';
@@ -27,10 +25,14 @@ export function buildBranchMatchFilter(branchId?: string | null): any[] {
 }
 
 export async function ensureBatchSchema(client?: any): Promise<void> {
-  // Non-blocking no-op
+  await ensureLocationColumnsSchema(client);
 }
 
-function mapBatchRecord(b: any): InventoryBatch {
+function mapBatchRecord(b: any, zones?: any[]): InventoryBatch {
+  let fallbackZone: any;
+  if ((!b.warehouseName || !b.warehouseId) && Array.isArray(zones) && zones.length > 0 && b.warehouseZone) {
+    fallbackZone = findZoneForReference(b.warehouseZone, zones, b.branchId);
+  }
   return {
     id: b.id,
     sku: b.sku,
@@ -41,7 +43,12 @@ function mapBatchRecord(b: any): InventoryBatch {
     sellingPrice: Number(b.sellingPrice),
     totalQuantity: b.totalQuantity,
     remainingQuantity: b.remainingQuantity,
-    warehouseZone: b.warehouseZone || undefined,
+    warehouseZone: b.warehouseZone || fallbackZone?.code || undefined,
+    warehouseId: b.warehouseId || fallbackZone?.id || undefined,
+    warehouseName: b.warehouseName || fallbackZone?.name || undefined,
+    rackId: b.rackId || undefined,
+    rackName: b.rackName || undefined,
+    rackCode: b.rackCode || undefined,
     status: b.status as any,
     grnNumber: b.grnNumber || undefined,
     branchId: b.branchId || undefined,
@@ -62,16 +69,20 @@ export async function getBatches(includeOutOfStock = true, branchId?: string): P
       whereClause.OR = buildBranchMatchFilter(branchId);
     }
 
-    const dbBatches = await db.inventoryBatch.findMany({
-      where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
-      orderBy: [
-        { receivedDate: 'asc' },
-        { createdAt: 'asc' },
-        { id: 'asc' },
-      ],
-    });
+    const [dbBatches, dbZones] = await Promise.all([
+      db.inventoryBatch.findMany({
+        where: Object.keys(whereClause).length > 0 ? whereClause : undefined,
+        orderBy: [
+          { receivedDate: 'asc' },
+          { createdAt: 'asc' },
+          { id: 'asc' },
+        ],
+      }),
+      db.warehouseZone.findMany({ orderBy: { code: 'asc' } }),
+    ]);
 
-    return dbBatches.map(mapBatchRecord);
+    const allZones = dbZones.map(mapPrismaZone);
+    return dbBatches.map(b => mapBatchRecord(b, allZones));
   } catch (error) {
     handlePrismaError('getBatches', error);
   }
@@ -96,7 +107,7 @@ export async function getActiveBatchesForSku(sku: string): Promise<InventoryBatc
       ],
     });
 
-    return dbBatches.map(mapBatchRecord);
+    return dbBatches.map(b => mapBatchRecord(b));
   } catch (error) {
     handlePrismaError('getActiveBatchesForSku', error);
   }
@@ -148,13 +159,23 @@ export async function allocateFifoUnits(
   return allocations;
 }
 
+export interface DeductedBatchLocation {
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
+  batchNo?: string;
+}
+
 export async function deductBatchesInTransaction(
   tx: any,
   items: { sku: string; quantity: number; batchId?: string }[],
   branchId?: string | null
-): Promise<void> {
+): Promise<Map<string, DeductedBatchLocation>> {
   const branchAliases = expandBranchAliases(branchId);
   const hasBranchScope = branchAliases.length > 0;
+  const locationBySku = new Map<string, DeductedBatchLocation>();
 
   for (const item of items) {
     let remainingToDeduct = item.quantity;
@@ -170,6 +191,16 @@ export async function deductBatchesInTransaction(
         branchAliases.some(a => a.toLowerCase() === String(specificBatch.branchId).toLowerCase());
 
       if (specificBatch && specificBatch.remainingQuantity > 0 && matchesBranch) {
+        if (!locationBySku.has(normSku)) {
+          locationBySku.set(normSku, {
+            warehouseId: specificBatch.warehouseId || undefined,
+            warehouseName: specificBatch.warehouseName || undefined,
+            rackId: specificBatch.rackId || undefined,
+            rackName: specificBatch.rackName || undefined,
+            rackCode: specificBatch.rackCode || undefined,
+            batchNo: specificBatch.batchNo || undefined,
+          });
+        }
         const deduct = Math.min(remainingToDeduct, specificBatch.remainingQuantity);
         const newRem = specificBatch.remainingQuantity - deduct;
         const newStatus = newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock';
@@ -207,6 +238,16 @@ export async function deductBatchesInTransaction(
 
       for (const batch of activeBatches) {
         if (remainingToDeduct <= 0) break;
+        if (!locationBySku.has(normSku)) {
+          locationBySku.set(normSku, {
+            warehouseId: batch.warehouseId || undefined,
+            warehouseName: batch.warehouseName || undefined,
+            rackId: batch.rackId || undefined,
+            rackName: batch.rackName || undefined,
+            rackCode: batch.rackCode || undefined,
+            batchNo: batch.batchNo || undefined,
+          });
+        }
         const deduct = Math.min(remainingToDeduct, batch.remainingQuantity);
         const newRem = batch.remainingQuantity - deduct;
         const newStatus = newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock';
@@ -223,6 +264,8 @@ export async function deductBatchesInTransaction(
       }
     }
   }
+
+  return locationBySku;
 }
 
 function makeValidationError(message: string, status = 400): Error {
@@ -312,6 +355,11 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
             totalQuantity: unbatchedRemainder,
             remainingQuantity: unbatchedRemainder,
             warehouseZone: fromZoneObj.code,
+            warehouseId: fromZoneObj.id,
+            warehouseName: fromZoneObj.name,
+            rackId: prod.rackId || null,
+            rackName: prod.rackName || null,
+            rackCode: prod.rackCode || null,
             status: unbatchedRemainder > 5 ? 'in_stock' : 'low_stock',
             branchId: prod.branchId || fromZoneObj.branchId || null,
             branchName: prod.branchName || fromZoneObj.branchName || null,
@@ -365,6 +413,8 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
             remainingQuantity: newRem,
             status: newStatus,
             warehouseZone: fromZoneObj.code,
+            warehouseId: src.warehouseId || fromZoneObj.id,
+            warehouseName: src.warehouseName || fromZoneObj.name,
           },
         });
 
@@ -397,6 +447,8 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
               remainingQuantity: updatedRem,
               totalQuantity: updatedTotal,
               warehouseZone: toZoneObj.code,
+              warehouseId: existingDest.warehouseId || toZoneObj.id,
+              warehouseName: existingDest.warehouseName || toZoneObj.name,
               status: updatedRem > 5 ? 'in_stock' : 'low_stock',
             },
           });
@@ -413,6 +465,8 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
               totalQuantity: chunk.qty,
               remainingQuantity: chunk.qty,
               warehouseZone: toZoneObj.code,
+              warehouseId: toZoneObj.id,
+              warehouseName: toZoneObj.name,
               status: chunk.qty > 5 ? 'in_stock' : 'low_stock',
               grnNumber: chunk.batch.grnNumber || null,
               branchId: prod.branchId || toZoneObj.branchId || null,
@@ -434,11 +488,16 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
         .reduce((sum: number, b: any) => sum + Number(b.remainingQuantity || 0), 0);
 
       // Update primary product.warehouseZone only to canonicalize or shift if source zone is now empty
-      if (prodPrimaryZone?.id === fromZoneObj.id) {
+      if (prodPrimaryZone?.id === fromZoneObj.id && remainingInFromZone === 0) {
         await tx.product.update({
           where: { id: prod.id },
           data: {
-            warehouseZone: remainingInFromZone === 0 ? toZoneObj.code : fromZoneObj.code,
+            warehouseZone: toZoneObj.code,
+            warehouseId: toZoneObj.id,
+            warehouseName: toZoneObj.name,
+            rackId: null,
+            rackName: null,
+            rackCode: null,
             lastUpdated: new Date(),
           },
         });
@@ -450,6 +509,8 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
         deductedChunks.map(c => c.batch.batchNo).filter(Boolean).join(', ') ||
         prod.batchNo ||
         null;
+      const fromRackLabel =
+        deductedChunks.map(c => c.batch.rackName).find(Boolean) || prod.rackName || null;
 
       const movBranchId =
         !isGlobalBranchFilter(input.branchId)
@@ -469,6 +530,9 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
           qtyDelta: qty,
           fromZone: fromZoneObj.code,
           toZone: toZoneObj.code,
+          warehouseId: toZoneObj.id,
+          warehouseName: toZoneObj.name,
+          fromRackName: fromRackLabel,
           branchId: movBranchId,
           branchName: movBranchName,
           timestamp: new Date(),
@@ -488,7 +552,7 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
           action: 'Stock Zone Transfer',
           module: 'Inventory',
           referenceNo: refNo,
-          details: `Transferred ${qty} unit(s) of ${prod.name} (${prod.sku}) from ${fromZoneObj.code} to ${toZoneObj.code}${batchSummary ? ` [Batch: ${batchSummary}]` : ''}`,
+          details: `Transferred ${qty} unit(s) of ${prod.name} (${prod.sku}) from ${fromZoneObj.name} (${fromZoneObj.code}) to ${toZoneObj.name} (${toZoneObj.code})${batchSummary ? ` [Batch: ${batchSummary}]` : ''}`,
           timestamp: new Date(),
         },
       });
@@ -501,6 +565,9 @@ export async function transferZoneStockService(input: TransferZoneStockInput): P
         qtyDelta: dbMov.qtyDelta,
         fromZone: dbMov.fromZone || undefined,
         toZone: dbMov.toZone || undefined,
+        warehouseId: dbMov.warehouseId || undefined,
+        warehouseName: dbMov.warehouseName || undefined,
+        fromRackName: dbMov.fromRackName || undefined,
         branchId: dbMov.branchId || undefined,
         branchName: dbMov.branchName || undefined,
         timestamp: dbMov.timestamp.toISOString(),
@@ -580,6 +647,11 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
       const prodPrimaryZone = findZoneForReference(prod.warehouseZone, allZones, prod.branchId);
 
       let usedBatchNo = requestedBatchNo || prod.batchNo || undefined;
+      let touchedLocation: { rackId?: string | null; rackName?: string | null; rackCode?: string | null } = {
+        rackId: prod.rackId,
+        rackName: prod.rackName,
+        rackCode: prod.rackCode,
+      };
 
       if (qtyDelta < 0) {
         const absDelta = Math.abs(qtyDelta);
@@ -598,6 +670,11 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
               totalQuantity: unbatchedRemainder,
               remainingQuantity: unbatchedRemainder,
               warehouseZone: zoneObj.code,
+              warehouseId: zoneObj.id,
+              warehouseName: zoneObj.name,
+              rackId: prod.rackId || null,
+              rackName: prod.rackName || null,
+              rackCode: prod.rackCode || null,
               status: unbatchedRemainder > 5 ? 'in_stock' : 'low_stock',
               branchId: prod.branchId || zoneObj.branchId || null,
               branchName: prod.branchName || zoneObj.branchName || null,
@@ -636,10 +713,15 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
             data: {
               remainingQuantity: newRem,
               warehouseZone: zoneObj.code,
+              warehouseId: zb.warehouseId || zoneObj.id,
+              warehouseName: zb.warehouseName || zoneObj.name,
               status: newRem === 0 ? 'out_of_stock' : newRem <= 5 ? 'low_stock' : 'in_stock',
             },
           });
           if (zb.batchNo) touchedBatches.push(zb.batchNo);
+          if (!touchedLocation.rackId && zb.rackId) {
+            touchedLocation = { rackId: zb.rackId, rackName: zb.rackName, rackCode: zb.rackCode };
+          }
           remToDeduct -= take;
         }
         if (touchedBatches.length > 0) usedBatchNo = touchedBatches.join(', ');
@@ -670,10 +752,17 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
               remainingQuantity: newRem,
               totalQuantity: newTotal,
               warehouseZone: zoneObj.code,
+              warehouseId: matchingBatch.warehouseId || zoneObj.id,
+              warehouseName: matchingBatch.warehouseName || zoneObj.name,
               status: newRem > 5 ? 'in_stock' : 'low_stock',
             },
           });
           usedBatchNo = matchingBatch.batchNo;
+          touchedLocation = {
+            rackId: matchingBatch.rackId || prod.rackId,
+            rackName: matchingBatch.rackName || prod.rackName,
+            rackCode: matchingBatch.rackCode || prod.rackCode,
+          };
         } else {
           const newBatchNo =
             requestedBatchNo ||
@@ -690,6 +779,11 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
               totalQuantity: qtyDelta,
               remainingQuantity: qtyDelta,
               warehouseZone: zoneObj.code,
+              warehouseId: zoneObj.id,
+              warehouseName: zoneObj.name,
+              rackId: prod.rackId || null,
+              rackName: prod.rackName || null,
+              rackCode: prod.rackCode || null,
               status: qtyDelta > 5 ? 'in_stock' : 'low_stock',
               branchId: prod.branchId || zoneObj.branchId || null,
               branchName: prod.branchName || zoneObj.branchName || null,
@@ -706,7 +800,13 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
         data: {
           stock: newStock,
           status: newStatus,
-          ...(prod.stock <= 0 && qtyDelta > 0 ? { warehouseZone: zoneObj.code } : {}),
+          ...(prod.stock <= 0 && qtyDelta > 0
+            ? {
+                warehouseZone: zoneObj.code,
+                warehouseId: zoneObj.id,
+                warehouseName: zoneObj.name,
+              }
+            : {}),
           lastUpdated: new Date(),
         },
       });
@@ -730,6 +830,13 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
           qtyDelta,
           fromZone: qtyDelta < 0 ? zoneObj.code : null,
           toZone: qtyDelta > 0 ? zoneObj.code : null,
+          warehouseId: zoneObj.id,
+          warehouseName: zoneObj.name,
+          rackId: touchedLocation.rackId || null,
+          rackName: touchedLocation.rackName || null,
+          rackCode: touchedLocation.rackCode || null,
+          fromRackName: qtyDelta < 0 ? (touchedLocation.rackName || null) : null,
+          toRackName: qtyDelta > 0 ? (touchedLocation.rackName || null) : null,
           branchId: movBranchId,
           branchName: movBranchName,
           timestamp: new Date(),
@@ -749,7 +856,7 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
           action: 'Stock Adjustment',
           module: 'Inventory',
           referenceNo: refNo,
-          details: `Adjusted ${prod.name} (${prod.sku}) by ${qtyDelta > 0 ? `+${qtyDelta}` : qtyDelta} unit(s) in ${zoneObj.code}. Reason: ${refNo}`,
+          details: `Adjusted ${prod.name} (${prod.sku}) by ${qtyDelta > 0 ? `+${qtyDelta}` : qtyDelta} unit(s) in ${zoneObj.name} (${zoneObj.code})${touchedLocation.rackName ? ` / Rack ${touchedLocation.rackName}` : ''}. Reason: ${refNo}`,
           timestamp: new Date(),
         },
       });
@@ -763,6 +870,13 @@ export async function adjustBatchStockService(input: AdjustBatchStockInput): Pro
           qtyDelta: dbMov.qtyDelta,
           fromZone: dbMov.fromZone || undefined,
           toZone: dbMov.toZone || undefined,
+          warehouseId: dbMov.warehouseId || undefined,
+          warehouseName: dbMov.warehouseName || undefined,
+          rackId: dbMov.rackId || undefined,
+          rackName: dbMov.rackName || undefined,
+          rackCode: dbMov.rackCode || undefined,
+          fromRackName: dbMov.fromRackName || undefined,
+          toRackName: dbMov.toRackName || undefined,
           branchId: dbMov.branchId || undefined,
           branchName: dbMov.branchName || undefined,
           timestamp: dbMov.timestamp.toISOString(),

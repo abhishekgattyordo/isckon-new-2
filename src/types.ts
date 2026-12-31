@@ -83,6 +83,11 @@ export interface Product {
   stock: number;
   minStock: number;
   warehouseZone: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
   batchNo: string;
   barcode: string;
   imageUrl: string;
@@ -120,6 +125,11 @@ export interface InventoryBatch {
   totalQuantity: number;
   remainingQuantity: number;
   warehouseZone?: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
   status: 'in_stock' | 'low_stock' | 'out_of_stock';
   grnNumber?: string;
   branchId?: string;
@@ -140,6 +150,11 @@ export interface InwardItem {
   expiryDate: string;
   taxRate: number; // GST percentage e.g., 5 or 12 or 18
   total: number;
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
 }
 
 export interface MaterialInwardNote {
@@ -149,6 +164,8 @@ export interface MaterialInwardNote {
   vendorName: string;
   invoiceDate: string;
   warehouse: string;
+  warehouseId?: string;
+  warehouseName?: string;
   items: InwardItem[];
   status: 'completed' | 'draft' | 'pending_qc';
   totalValue: number;
@@ -316,6 +333,13 @@ export interface StockMovement {
   qtyDelta: number;
   fromZone?: string;
   toZone?: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
+  fromRackName?: string;
+  toRackName?: string;
   timestamp: string;
   operator: string;
   referenceNo: string;

@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useERP } from '@/context/ERPContext';
 import { findZoneForReference } from '@/lib/warehouseUtils';
-import { InwardItem, MaterialInwardNote, Supplier, SupplierPaymentTerms } from '@/types';
+import { InwardItem, MaterialInwardNote, Supplier, SupplierPaymentTerms, WarehouseRack, WarehouseZone } from '@/types';
 import { BarcodeView } from '../barcode/BarcodeView';
 import { DynamicShipmentItemsTable } from './DynamicShipmentItemsTable';
 import {
@@ -73,19 +73,109 @@ export const MaterialInwardWizard: React.FC = () => {
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editingDraftGrnNumber, setEditingDraftGrnNumber] = useState<string>('');
 
+  const getZoneDisplayName = (zone?: WarehouseZone) =>
+    (zone?.warehouseName || zone?.name || zone?.code || '').trim();
+
   // Wizard Creation States
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [vendorName, setVendorName] = useState('');
   const [poNumber, setPoNumber] = useState(() => `PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [selectedZone, setSelectedZone] = useState(zones[0]?.code || '');
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState(zones[0]?.id || '');
+  const [warehouseRacks, setWarehouseRacks] = useState<WarehouseRack[]>([]);
+  const [isLoadingWarehouseRacks, setIsLoadingWarehouseRacks] = useState(false);
   const [grnNotes, setGrnNotes] = useState('');
 
-  useEffect(() => {
-    if (zones.length > 0 && (!selectedZone || !findZoneForReference(selectedZone, zones, currentBranch?.id))) {
-      setSelectedZone(zones[0].code);
+  const selectedWarehouseZone = useMemo(() => {
+    if (!zones || zones.length === 0) return undefined;
+    if (selectedWarehouseId) {
+      const byId = zones.find(z => z.id === selectedWarehouseId);
+      if (byId) return byId;
     }
-  }, [zones, selectedZone, currentBranch?.id]);
+    return findZoneForReference(selectedZone, zones, currentBranch?.id) || zones[0];
+  }, [zones, selectedWarehouseId, selectedZone, currentBranch?.id]);
+
+  useEffect(() => {
+    if (zones.length > 0 && (!selectedWarehouseZone || !selectedWarehouseId)) {
+      const fallbackZone = findZoneForReference(selectedZone, zones, currentBranch?.id) || zones[0];
+      if (fallbackZone) {
+        setSelectedWarehouseId(fallbackZone.id);
+        setSelectedZone(fallbackZone.code);
+      }
+    }
+  }, [zones, selectedWarehouseZone, selectedWarehouseId, selectedZone, currentBranch?.id]);
+
+  useEffect(() => {
+    if (!selectedWarehouseZone?.id) {
+      setWarehouseRacks([]);
+      setIsLoadingWarehouseRacks(false);
+      return;
+    }
+
+    const whId = selectedWarehouseZone.id;
+    const seeded = Array.isArray(selectedWarehouseZone.racks)
+      ? selectedWarehouseZone.racks.filter(r => r.warehouseId === whId)
+      : [];
+    setWarehouseRacks(seeded);
+
+    let cancelled = false;
+    setIsLoadingWarehouseRacks(true);
+    fetch(`/api/racks?warehouseId=${encodeURIComponent(whId)}`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+      cache: 'no-store'
+    })
+      .then(r => r.json().catch(() => ({})))
+      .then(data => {
+        if (cancelled) return;
+        if (data?.success && Array.isArray(data.racks)) {
+          const validRacks = (data.racks as WarehouseRack[]).filter(r => r.warehouseId === whId);
+          setWarehouseRacks(validRacks);
+          setItems(prev =>
+            prev.map(item => {
+              if (!item.rackId) return item;
+              const matched = validRacks.find(r => r.id === item.rackId);
+              if (!matched) {
+                return { ...item, rackId: '', rackName: '', rackCode: '' };
+              }
+              return {
+                ...item,
+                warehouseId: whId,
+                warehouseName: getZoneDisplayName(selectedWarehouseZone),
+                rackName: matched.name,
+                rackCode: matched.code
+              };
+            })
+          );
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingWarehouseRacks(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWarehouseZone?.id]);
+
+  const handleWarehouseSelectionChange = (nextWarehouseId: string) => {
+    const nextZone = zones.find(z => z.id === nextWarehouseId);
+    setSelectedWarehouseId(nextZone?.id || '');
+    setSelectedZone(nextZone?.code || '');
+    // Clear selected rack on all rows whenever destination warehouse changes
+    setItems(prev =>
+      prev.map(item => ({
+        ...item,
+        warehouseId: nextZone?.id || '',
+        warehouseName: getZoneDisplayName(nextZone),
+        rackId: '',
+        rackName: '',
+        rackCode: ''
+      }))
+    );
+  };
 
   // Supplier Dropdown & Inline "+ Add Supplier" Modal States
   const [supplierSearchQuery, setSupplierSearchQuery] = useState('');
@@ -152,20 +242,28 @@ export const MaterialInwardWizard: React.FC = () => {
     setIsSubmitting(true);
     try {
       const draftGrnNo = editingDraftGrnNumber || `GRN-DRAFT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-      const resolvedZoneCode =
-        findZoneForReference(selectedZone, zones, currentBranch?.id)?.code ||
-        selectedZone ||
-        zones[0]?.code ||
-        'ZA-01';
+      const resolvedZoneObj =
+        selectedWarehouseZone ||
+        findZoneForReference(selectedZone, zones, currentBranch?.id) ||
+        zones[0];
+      const resolvedZoneCode = resolvedZoneObj?.code || selectedZone || 'ZA-01';
+      const resolvedWarehouseName = getZoneDisplayName(resolvedZoneObj);
+      const enrichedItems = items.map(item => ({
+        ...item,
+        warehouseId: resolvedZoneObj?.id || item.warehouseId || '',
+        warehouseName: resolvedWarehouseName || item.warehouseName || ''
+      }));
       const draftPayload = {
         grnNumber: draftGrnNo,
         poNumber: poNumber.trim() || `PO-DRAFT-${Math.floor(100 + Math.random() * 900)}`,
         vendorName: vendorName.trim() || 'Draft Supplier',
         invoiceDate: invoiceDate || new Date().toISOString().slice(0, 10),
         warehouse: resolvedZoneCode,
+        warehouseId: resolvedZoneObj?.id || '',
+        warehouseName: resolvedWarehouseName,
         branchId: currentBranch?.id || '',
         branchName: currentBranch?.name || '',
-        items: items,
+        items: enrichedItems,
         status: 'draft' as const,
         totalValue: totalGrnValue,
         receivedBy: user?.name || 'Store Operator',
@@ -195,12 +293,12 @@ export const MaterialInwardWizard: React.FC = () => {
     setVendorName(note.vendorName || '');
     setPoNumber(note.poNumber || '');
     setInvoiceDate(note.invoiceDate || new Date().toISOString().slice(0, 10));
-    setSelectedZone(
-      findZoneForReference(note.warehouse, zones, note.branchId)?.code ||
-      note.warehouse ||
-      zones[0]?.code ||
-      'ZA-01'
-    );
+    const resumedZone =
+      (note.warehouseId ? zones.find(z => z.id === note.warehouseId) : undefined) ||
+      findZoneForReference(note.warehouse, zones, note.branchId) ||
+      zones[0];
+    setSelectedWarehouseId(resumedZone?.id || note.warehouseId || '');
+    setSelectedZone(resumedZone?.code || note.warehouse || 'ZA-01');
     setGrnNotes(note.notes || '');
     setItems(note.items || []);
     setStep(note.items && note.items.length > 0 ? 2 : 1);
@@ -219,8 +317,29 @@ export const MaterialInwardWizard: React.FC = () => {
       quickNotification('Validation Error', 'PO Number is mandatory.', 'alert');
       return;
     }
+    const resolvedZoneObj =
+      selectedWarehouseZone ||
+      findZoneForReference(selectedZone, zones, currentBranch?.id) ||
+      zones[0];
+    if (!resolvedZoneObj) {
+      quickNotification('Validation Error', 'Please select a valid Destination Warehouse.', 'alert');
+      return;
+    }
     if (items.length === 0 || items.some(i => !i.sku?.trim() || !i.name?.trim() || Number(i.quantity) <= 0)) {
       quickNotification('Validation Error', 'Please ensure all items have a valid Product SKU, Product Title, and quantity greater than 0.', 'alert');
+      return;
+    }
+
+    const validRackIds = new Set(
+      warehouseRacks.filter(r => r.warehouseId === resolvedZoneObj.id).map(r => r.id)
+    );
+    const missingOrForeignRackItem = items.find(i => !i.rackId || !validRackIds.has(i.rackId));
+    if (missingOrForeignRackItem) {
+      quickNotification(
+        'Rack Selection Required',
+        `Please select a valid Storage Rack inside "${getZoneDisplayName(resolvedZoneObj)}" for SKU ${missingOrForeignRackItem.sku}.`,
+        'alert'
+      );
       return;
     }
 
@@ -229,11 +348,22 @@ export const MaterialInwardWizard: React.FC = () => {
       const grnNo = `GRN-${currentBranch?.code || 'HQ'}-2026-${Math.floor(1000 + Math.random() * 9000)}`;
       setGeneratedGrnNumber(grnNo);
 
-      const resolvedZoneCode =
-        findZoneForReference(selectedZone, zones, currentBranch?.id)?.code ||
-        selectedZone ||
-        zones[0]?.code ||
-        'ZA-01';
+      const resolvedZoneCode = resolvedZoneObj.code || selectedZone || 'ZA-01';
+      const resolvedWarehouseName = getZoneDisplayName(resolvedZoneObj);
+
+      const finalItems = items.map(item => {
+        const matchedRack = warehouseRacks.find(
+          r => r.id === item.rackId && r.warehouseId === resolvedZoneObj.id
+        );
+        return {
+          ...item,
+          warehouseId: resolvedZoneObj.id,
+          warehouseName: resolvedWarehouseName,
+          rackId: matchedRack?.id || item.rackId || '',
+          rackName: matchedRack?.name || item.rackName || '',
+          rackCode: matchedRack?.code || item.rackCode || ''
+        };
+      });
 
       const finalPayload = {
         grnNumber: grnNo,
@@ -241,9 +371,11 @@ export const MaterialInwardWizard: React.FC = () => {
         vendorName: vendorName.trim(),
         invoiceDate: invoiceDate,
         warehouse: resolvedZoneCode,
+        warehouseId: resolvedZoneObj.id,
+        warehouseName: resolvedWarehouseName,
         branchId: currentBranch?.id || '',
         branchName: currentBranch?.name || '',
-        items: items,
+        items: finalItems,
         status: 'completed' as const,
         totalValue: totalGrnValue,
         receivedBy: user?.name || 'Store Operator',
@@ -316,6 +448,7 @@ export const MaterialInwardWizard: React.FC = () => {
                 setVendorName('');
                 setPoNumber(`PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
                 setSelectedZone(zones[0]?.code || '');
+                setSelectedWarehouseId(zones[0]?.id || '');
                 setGrnNotes('');
                 setItems([]);
                 setViewMode('create');
@@ -543,7 +676,9 @@ export const MaterialInwardWizard: React.FC = () => {
 
                           <td className="py-4 px-4">
                             <div className="font-bold text-slate-800 dark:text-slate-200">PO: {note.poNumber}</div>
-                            <div className="text-[10px] text-slate-400 truncate max-w-[200px]">{note.warehouse}</div>
+                            <div className="text-[10px] text-slate-400 truncate max-w-[220px]">
+                              {note.warehouseName || findZoneForReference(note.warehouse, zones, note.branchId)?.name || note.warehouse}
+                            </div>
                           </td>
 
                           <td className="py-4 px-4">
@@ -675,6 +810,7 @@ export const MaterialInwardWizard: React.FC = () => {
                 setVendorName('');
                 setPoNumber(`PO-2026-${Math.floor(100000 + Math.random() * 900000)}`);
                 setSelectedZone(zones[0]?.code || '');
+                setSelectedWarehouseId(zones[0]?.id || '');
                 setGrnNotes('');
                 setItems([]);
                 setViewMode('create');
@@ -720,21 +856,21 @@ export const MaterialInwardWizard: React.FC = () => {
 
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
               <div className="flex items-center justify-between text-slate-400">
-                <span className="text-[11px] font-bold uppercase tracking-widest font-mono">Destination Zone</span>
+                <span className="text-[11px] font-bold uppercase tracking-widest font-mono">Destination Warehouse</span>
                 <Warehouse className="w-4 h-4 text-slate-700 dark:text-slate-300" />
               </div>
               <div className="mt-3 truncate">
                 {(() => {
-                  const resolved = findZoneForReference(selectedZone, zones, currentBranch?.id);
+                  const resolved = selectedWarehouseZone || findZoneForReference(selectedZone, zones, currentBranch?.id);
+                  const nameLabel = resolved ? getZoneDisplayName(resolved) : 'Retail Floor';
                   const codeLabel = resolved?.code || selectedZone || 'Default Zone';
-                  const nameLabel = resolved?.name || 'Retail Floor';
                   return (
                     <>
                       <span className="text-sm font-bold font-mono text-slate-900 dark:text-white truncate block">
-                        {codeLabel}
+                        {nameLabel}
                       </span>
                       <span className="text-[10px] text-slate-400 font-mono truncate block">
-                        {nameLabel}
+                        {codeLabel} • {warehouseRacks.length} rack{warehouseRacks.length === 1 ? '' : 's'}
                       </span>
                     </>
                   );
@@ -984,21 +1120,97 @@ export const MaterialInwardWizard: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Destination Warehouse Zone</label>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Destination Warehouse *</label>
                   <div className="relative">
                     <Warehouse className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                     <select
-                      value={findZoneForReference(selectedZone, zones, currentBranch?.id)?.code || selectedZone || zones[0]?.code || ''}
-                      onChange={e => setSelectedZone(e.target.value)}
+                      value={selectedWarehouseZone?.id || ''}
+                      onChange={e => handleWarehouseSelectionChange(e.target.value)}
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-[#D97706] focus:outline-none"
                     >
+                      {zones.length === 0 && <option value="">No warehouses available</option>}
                       {zones.map(z => (
-                        <option key={z.id} value={z.code}>
-                          {z.code} • {z.name}
+                        <option key={z.id} value={z.id}>
+                          {getZoneDisplayName(z)} ({z.code})
                         </option>
                       ))}
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300">Destination Storage Rack *</label>
+                    <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 font-bold">
+                      {warehouseRacks.length} available
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <Layers className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                    <select
+                      disabled={!selectedWarehouseZone?.id || isLoadingWarehouseRacks || warehouseRacks.length === 0}
+                      value={items[0]?.rackId || ''}
+                      onChange={e => {
+                        const picked = warehouseRacks.find(r => r.id === e.target.value);
+                        setItems(prev => {
+                          if (prev.length === 0) {
+                            return [{
+                              id: `row-${Date.now()}`,
+                              sku: '',
+                              name: '',
+                              quantity: 1,
+                              unitCost: 0,
+                              sellingPrice: 0,
+                              batchNo: `BAT-${new Date().getFullYear()}-${Math.floor(10 + Math.random() * 89)}`,
+                              expiryDate: '2036-12-31',
+                              taxRate: 0,
+                              total: 0,
+                              warehouseId: selectedWarehouseZone?.id || '',
+                              warehouseName: getZoneDisplayName(selectedWarehouseZone),
+                              rackId: picked?.id || '',
+                              rackName: picked?.name || '',
+                              rackCode: picked?.code || ''
+                            }];
+                          }
+                          return prev.map((item, idx) =>
+                            idx === 0
+                              ? {
+                                  ...item,
+                                  warehouseId: selectedWarehouseZone?.id || '',
+                                  warehouseName: getZoneDisplayName(selectedWarehouseZone),
+                                  rackId: picked?.id || '',
+                                  rackName: picked?.name || '',
+                                  rackCode: picked?.code || ''
+                                }
+                              : item
+                          );
+                        });
+                      }}
+                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-[#D97706] focus:outline-none disabled:opacity-60 cursor-pointer font-mono text-xs"
+                    >
+                      <option value="">
+                        {!selectedWarehouseZone?.id
+                          ? 'Select warehouse first'
+                          : isLoadingWarehouseRacks
+                          ? 'Loading racks...'
+                          : warehouseRacks.length === 0
+                          ? 'No racks configured in this warehouse'
+                          : 'Select default rack for first item...'}
+                      </option>
+                      {warehouseRacks.map(rk => (
+                        <option key={rk.id} value={rk.id}>
+                          {rk.name} ({rk.code}) {rk.description ? `— ${rk.description}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {selectedWarehouseZone && (
+                    <p className="text-[10px] font-mono mt-1.5 text-slate-500 dark:text-slate-400">
+                      {warehouseRacks.length > 0
+                        ? 'Selecting a rack here sets the default rack for row 1; you can also select specific racks per product in Step 2.'
+                        : 'Warning: No storage racks found in this warehouse. Add a rack in Warehouse Config first.'}
+                    </p>
+                  )}
                 </div>
 
                 <div className="md:col-span-2">
@@ -1052,6 +1264,9 @@ export const MaterialInwardWizard: React.FC = () => {
                 availableProducts={products}
                 categories={categories}
                 branchId={currentBranch?.id}
+                warehouseId={selectedWarehouseZone?.id}
+                warehouseRacks={warehouseRacks}
+                isLoadingRacks={isLoadingWarehouseRacks}
                 getAuthHeaders={getAuthHeaders}
                 initialRows={
                   items.length > 0
@@ -1061,6 +1276,11 @@ export const MaterialInwardWizard: React.FC = () => {
                         description: item.name,
                         category: item.category,
                         unit: item.unit,
+                        warehouseId: item.warehouseId || selectedWarehouseZone?.id,
+                        warehouseName: item.warehouseName || getZoneDisplayName(selectedWarehouseZone),
+                        rackId: item.rackId || '',
+                        rackName: item.rackName || '',
+                        rackCode: item.rackCode || '',
                         isCatalogMatched: products.some(
                           p => p.sku.trim().toUpperCase() === item.sku.trim().toUpperCase()
                         ),
@@ -1074,6 +1294,8 @@ export const MaterialInwardWizard: React.FC = () => {
                     : undefined
                 }
                 onChange={(newRows) => {
+                  const whId = selectedWarehouseZone?.id || '';
+                  const whName = getZoneDisplayName(selectedWarehouseZone);
                   setItems(
                     newRows.map(r => ({
                       id: r.id,
@@ -1081,6 +1303,11 @@ export const MaterialInwardWizard: React.FC = () => {
                       name: (r.description || '').trim(),
                       category: r.category,
                       unit: r.unit,
+                      warehouseId: whId,
+                      warehouseName: whName,
+                      rackId: r.rackId || '',
+                      rackName: r.rackName || '',
+                      rackCode: r.rackCode || '',
                       quantity: typeof r.quantity === 'number' ? r.quantity : parseFloat(r.quantity) || 0,
                       unitCost: typeof r.unitCost === 'number' ? r.unitCost : parseFloat(r.unitCost) || 0,
                       sellingPrice: typeof r.sellingPrice === 'number' ? r.sellingPrice : parseFloat(r.sellingPrice) || 0,
@@ -1116,6 +1343,20 @@ export const MaterialInwardWizard: React.FC = () => {
                     onClick={() => {
                       if (items.length === 0 || items.some(i => !i.sku?.trim() || !i.name?.trim() || Number(i.quantity) <= 0)) {
                         quickNotification('Validation Error', 'Please ensure all item rows have a valid Product SKU, Product Title, and quantity greater than 0.', 'alert');
+                        return;
+                      }
+                      const validRackIds = new Set(
+                        warehouseRacks
+                          .filter(r => !selectedWarehouseZone?.id || r.warehouseId === selectedWarehouseZone.id)
+                          .map(r => r.id)
+                      );
+                      const invalidRackRow = items.find(i => !i.rackId || !validRackIds.has(i.rackId));
+                      if (invalidRackRow) {
+                        quickNotification(
+                          'Rack Selection Required',
+                          `Select a valid Storage Rack for SKU ${invalidRackRow.sku} inside "${getZoneDisplayName(selectedWarehouseZone)}".`,
+                          'alert'
+                        );
                         return;
                       }
                       setStep(3);
@@ -1159,6 +1400,11 @@ export const MaterialInwardWizard: React.FC = () => {
                         </div>
                         <div className="text-[11px] text-slate-500">
                           Batch: <strong className="text-slate-700 dark:text-slate-300">{row.batchNo}</strong>
+                          {row.rackName && (
+                            <span className="ml-2 text-indigo-600 dark:text-indigo-400">
+                              • Rack: <strong>{row.rackName}{row.rackCode ? ` (${row.rackCode})` : ''}</strong>
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1247,11 +1493,11 @@ export const MaterialInwardWizard: React.FC = () => {
 
               <div className="max-w-md mx-auto p-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-left space-y-3 text-xs font-mono">
                 <div className="flex justify-between border-b border-slate-200 dark:border-slate-800 pb-2 font-bold text-slate-800 dark:text-slate-200">
-                  <span>Destination Zone:</span>
-                  <span className="text-slate-900 dark:text-white">
+                  <span>Destination Warehouse:</span>
+                  <span className="text-slate-900 dark:text-white text-right">
                     {(() => {
-                      const resolved = findZoneForReference(selectedZone, zones, currentBranch?.id);
-                      return resolved ? `${resolved.code} • ${resolved.name}` : (selectedZone || 'Default Zone');
+                      const resolved = selectedWarehouseZone || findZoneForReference(selectedZone, zones, currentBranch?.id);
+                      return resolved ? `${getZoneDisplayName(resolved)} (${resolved.code})` : (selectedZone || 'Default Zone');
                     })()}
                   </span>
                 </div>
@@ -1418,7 +1664,12 @@ export const MaterialInwardWizard: React.FC = () => {
             <div className="grid grid-cols-2 gap-4 text-xs text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 p-4 rounded-xl">
               <div>PO Number: <strong className="text-slate-900 dark:text-white">{viewingGrn.poNumber}</strong></div>
               <div>Invoice Date: <strong className="text-slate-900 dark:text-white">{viewingGrn.invoiceDate}</strong></div>
-              <div>Destination Zone: <strong className="text-slate-900 dark:text-white">{viewingGrn.warehouse}</strong></div>
+              <div>
+                Destination Warehouse:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {viewingGrn.warehouseName || findZoneForReference(viewingGrn.warehouse, zones, viewingGrn.branchId)?.name || viewingGrn.warehouse}
+                </strong>
+              </div>
               <div>Received By: <strong className="text-slate-900 dark:text-white">{viewingGrn.receivedBy}</strong></div>
             </div>
 
@@ -1429,6 +1680,7 @@ export const MaterialInwardWizard: React.FC = () => {
                   <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] text-slate-400 uppercase">
                     <tr>
                       <th className="p-3">SKU & Item</th>
+                      <th className="p-3">Storage Rack</th>
                       <th className="p-3 text-center">Qty</th>
                       <th className="p-3 text-right">Unit Cost</th>
                       <th className="p-3 text-right">Total</th>
@@ -1440,6 +1692,9 @@ export const MaterialInwardWizard: React.FC = () => {
                         <td className="p-3">
                           <div className="font-bold text-slate-900 dark:text-white">{item.sku}</div>
                           <div className="text-slate-500 text-[11px]">{item.name}</div>
+                        </td>
+                        <td className="p-3 text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                          {item.rackName ? `${item.rackName}${item.rackCode ? ` (${item.rackCode})` : ''}` : '—'}
                         </td>
                         <td className="p-3 text-center font-bold">{item.quantity}</td>
                         <td className="p-3 text-right">₹{Number(item.unitCost).toFixed(2)}</td>

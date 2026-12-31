@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Product } from '../../types';
 import { BarcodeView } from '../barcode/BarcodeView';
 import { useERP } from '../../context/ERPContext';
-import { getEffectiveProductPrice, getEffectiveBatchNo, getActiveBatch } from '../../lib/warehouseUtils';
+import { getEffectiveProductPrice, getEffectiveBatchNo, getActiveBatch, findZoneForReference } from '../../lib/warehouseUtils';
 import {
   X,
   Edit3,
@@ -40,7 +40,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onClose,
   onEdit,
 }) => {
-  const { deleteProduct, batches, movements, updateBatchPricing, quickNotification } = useERP();
+  const { deleteProduct, batches, movements, updateBatchPricing, quickNotification, zones } = useERP();
   const [activeTab, setActiveTab] = useState<'overview' | 'inventory' | 'pricing' | 'history' | 'audit'>('overview');
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
   const [batchEditCost, setBatchEditCost] = useState<string>('');
@@ -48,6 +48,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [isSavingBatch, setIsSavingBatch] = useState(false);
 
   const activeBatch = getActiveBatch(product.sku, batches);
+  const resolvedZone =
+    (product.warehouseId ? zones.find(z => z.id === product.warehouseId) : undefined) ||
+    (activeBatch?.warehouseId ? zones.find(z => z.id === activeBatch.warehouseId) : undefined) ||
+    findZoneForReference(product.warehouseZone || activeBatch?.warehouseZone, zones, product.branchId);
+  const resolvedWarehouseName =
+    product.warehouseName ||
+    activeBatch?.warehouseName ||
+    resolvedZone?.warehouseName ||
+    resolvedZone?.name ||
+    product.warehouseZone ||
+    'Main Floor';
+  const resolvedRackName = product.rackName || activeBatch?.rackName || '';
+  const resolvedRackCode = product.rackCode || activeBatch?.rackCode || '';
+  const resolvedRackLabel = resolvedRackName
+    ? `${resolvedRackName}${resolvedRackCode ? ` (${resolvedRackCode})` : ''}`
+    : '';
   const effectivePrice = getEffectiveProductPrice(product, batches);
   const effectiveCost = activeBatch ? activeBatch.costPrice : product.cost;
   const effectiveBatchNo = getEffectiveBatchNo(product, batches) || product.batchNo;
@@ -243,8 +259,15 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
 
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-800">
-                    <div className="text-[10px] font-mono text-slate-400 font-bold uppercase">Warehouse Zone</div>
-                    <div className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate">{product.warehouseZone}</div>
+                    <div className="text-[10px] font-mono text-slate-400 font-bold uppercase">Warehouse & Rack</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate" title={resolvedWarehouseName}>
+                      {resolvedWarehouseName}
+                    </div>
+                    {resolvedRackLabel && (
+                      <div className="text-[10px] font-mono font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5 truncate" title={resolvedRackLabel}>
+                        Rack: {resolvedRackLabel}
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-[#E5E7EB] dark:border-slate-800">
@@ -281,9 +304,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div className="text-[11px] text-slate-500 mt-0.5">Minimum threshold: {product.minStock} units</div>
                 </div>
                 <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/20">
-                  <div className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">Warehouse Zone Location</div>
-                  <div className="text-lg font-black text-blue-700 dark:text-blue-300 mt-1 truncate">{product.warehouseZone}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Storage Rack Aisle #4</div>
+                  <div className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">Warehouse & Rack Location</div>
+                  <div className="text-lg font-black text-blue-700 dark:text-blue-300 mt-1 truncate" title={resolvedWarehouseName}>
+                    {resolvedWarehouseName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {resolvedRackLabel
+                      ? `Storage Rack: ${resolvedRackLabel}`
+                      : resolvedZone?.code
+                      ? `Zone ${resolvedZone.code} • No rack assigned`
+                      : 'No rack assigned'}
+                  </div>
                 </div>
                 <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/20">
                   <div className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400">Total Units Sold (YTD)</div>
@@ -300,6 +331,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     <thead className="bg-slate-50 dark:bg-slate-900 text-slate-400 font-mono text-[10px] uppercase">
                       <tr>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Batch Number</th>
+                        <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Warehouse & Rack</th>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Edition / Version</th>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Received Date</th>
                         <th className="p-3.5 border-b border-slate-200 dark:border-slate-800">Cost / Price</th>
@@ -312,9 +344,27 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       {productBatches.length > 0 ? (
                         productBatches.map(b => {
                           const isEditingThis = editingBatchId === b.id;
+                          const bZone =
+                            (b.warehouseId ? zones.find(z => z.id === b.warehouseId) : undefined) ||
+                            findZoneForReference(b.warehouseZone, zones, b.branchId);
+                          const bWhName =
+                            b.warehouseName ||
+                            bZone?.warehouseName ||
+                            bZone?.name ||
+                            b.warehouseZone ||
+                            resolvedWarehouseName;
+                          const bRackLabel = b.rackName
+                            ? `${b.rackName}${b.rackCode ? ` (${b.rackCode})` : ''}`
+                            : '';
                           return (
                             <tr key={b.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/50">
                               <td className="p-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{b.batchNo}</td>
+                              <td className="p-3.5">
+                                <div className="font-semibold text-slate-800 dark:text-slate-200">{bWhName}</div>
+                                <div className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                  {bRackLabel || 'No rack assigned'}
+                                </div>
+                              </td>
                               <td className="p-3.5 font-medium">{b.edition || 'Standard Edition'}</td>
                               <td className="p-3.5 font-mono text-slate-500">{b.receivedDate}</td>
                               <td className="p-3.5 font-mono">
@@ -389,7 +439,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                         })
                       ) : (
                         <tr>
-                          <td colSpan={7} className="p-6 text-center text-slate-400 font-mono">
+                          <td colSpan={8} className="p-6 text-center text-slate-400 font-mono">
                             Default Batch <span className="font-bold text-slate-700 dark:text-slate-300">{effectiveBatchNo}</span> (Stock Balance: {product.stock} units)
                           </td>
                         </tr>
@@ -491,7 +541,26 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           </div>
                           <div>
                             <div className="font-semibold text-slate-900 dark:text-white">{titleText}</div>
-                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">{new Date(mov.timestamp).toLocaleString()} • Handled by {mov.operator} {mov.batchNo ? `• Batch: ${mov.batchNo}` : ''}</div>
+                            <div className="text-[10px] text-slate-400 font-mono mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <span>{new Date(mov.timestamp).toLocaleString()}</span>
+                              <span>• Handled by {mov.operator}</span>
+                              {mov.batchNo && <span>• Batch: {mov.batchNo}</span>}
+                              {mov.warehouseName && (
+                                <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                                  • {mov.warehouseName}
+                                </span>
+                              )}
+                              {(mov.toRackName || mov.fromRackName || mov.rackName) && (
+                                <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                                  •{' '}
+                                  {mov.toRackName
+                                    ? `To Rack: ${mov.toRackName}`
+                                    : mov.fromRackName
+                                    ? `From Rack: ${mov.fromRackName}`
+                                    : `Rack: ${mov.rackName}${mov.rackCode ? ` (${mov.rackCode})` : ''}`}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                         <div className={`font-mono font-bold text-sm ${isInward ? 'text-emerald-600' : 'text-amber-600'}`}>

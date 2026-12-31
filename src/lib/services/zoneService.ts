@@ -1,10 +1,13 @@
 import { WarehouseRack, WarehouseZone } from '../../types';
 import { requireDatabase, handlePrismaError, isDbUnreachableError } from '../prisma';
 import { archiveToRecycleBin } from './recycleArchive';
+import { findZoneForReference } from '../warehouseUtils';
 
 const ZONE_SEQUENCE_KEY = 'warehouse_zone';
 let rackSchemaEnsured = false;
 let rackSchemaPromise: Promise<void> | null = null;
+let locationColumnsEnsured = false;
+let locationColumnsPromise: Promise<void> | null = null;
 
 export class ZoneValidationError extends Error {
   status: number;
@@ -54,6 +57,65 @@ export async function ensureRackSchema(client?: any): Promise<void> {
   })();
 
   return rackSchemaPromise;
+}
+
+export async function ensureLocationColumnsSchema(client?: any): Promise<void> {
+  if (locationColumnsEnsured) return;
+  if (locationColumnsPromise) return locationColumnsPromise;
+
+  locationColumnsPromise = (async () => {
+    const db = client || requireDatabase();
+    try {
+      await ensureRackSchema(db);
+      const statements = [
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS warehouse_id TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS warehouse_name TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS rack_id TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS rack_name TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS rack_code TEXT`,
+        `CREATE INDEX IF NOT EXISTS products_warehouse_id_rack_id_idx ON products(warehouse_id, rack_id)`,
+
+        `ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS warehouse_id TEXT`,
+        `ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS warehouse_name TEXT`,
+        `ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS rack_id TEXT`,
+        `ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS rack_name TEXT`,
+        `ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS rack_code TEXT`,
+        `CREATE INDEX IF NOT EXISTS inventory_batches_warehouse_id_rack_id_idx ON inventory_batches(warehouse_id, rack_id)`,
+
+        `ALTER TABLE material_inward_notes ADD COLUMN IF NOT EXISTS warehouse_id TEXT`,
+        `ALTER TABLE material_inward_notes ADD COLUMN IF NOT EXISTS warehouse_name TEXT`,
+
+        `ALTER TABLE material_inward_note_items ADD COLUMN IF NOT EXISTS warehouse_id TEXT`,
+        `ALTER TABLE material_inward_note_items ADD COLUMN IF NOT EXISTS warehouse_name TEXT`,
+        `ALTER TABLE material_inward_note_items ADD COLUMN IF NOT EXISTS rack_id TEXT`,
+        `ALTER TABLE material_inward_note_items ADD COLUMN IF NOT EXISTS rack_name TEXT`,
+        `ALTER TABLE material_inward_note_items ADD COLUMN IF NOT EXISTS rack_code TEXT`,
+
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS warehouse_id TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS warehouse_name TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS rack_id TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS rack_name TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS rack_code TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS from_rack_name TEXT`,
+        `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS to_rack_name TEXT`,
+        `CREATE INDEX IF NOT EXISTS stock_movements_warehouse_id_rack_id_idx ON stock_movements(warehouse_id, rack_id)`,
+      ];
+
+      for (const stmt of statements) {
+        await db.$executeRawUnsafe(stmt);
+      }
+
+      locationColumnsEnsured = true;
+    } catch (err) {
+      locationColumnsPromise = null;
+      if (isDbUnreachableError(err)) {
+        handlePrismaError('ensureLocationColumnsSchema', err);
+      }
+      throw err;
+    }
+  })();
+
+  return locationColumnsPromise;
 }
 
 export function extractZoneSequenceNumber(code?: string | null): number {
@@ -336,7 +398,7 @@ export async function createWarehouseZone(
           },
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     return mapPrismaZone(created);
   } catch (error) {
@@ -441,7 +503,7 @@ export async function deleteWarehouseZone(id: string, deletedBy = 'System User')
 
       await tx.warehouseZone.delete({ where: { id } });
       return true;
-    });
+    }, { maxWait: 10000, timeout: 30000 });
   } catch (error) {
     handlePrismaError('deleteWarehouseZone', error);
   }
@@ -527,7 +589,7 @@ export async function createRackForWarehouse(
           description,
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     return mapPrismaRack(created);
   } catch (error) {
@@ -600,4 +662,120 @@ export async function deleteRackById(rackId: string): Promise<boolean> {
   } catch (error) {
     handlePrismaError('deleteRackById', error);
   }
+}
+
+export interface ResolvedWarehouseRack {
+  warehouseId?: string;
+  warehouseCode: string;
+  warehouseName?: string;
+  warehouseBranchId?: string;
+  warehouseBranchName?: string;
+  rackId?: string;
+  rackName?: string;
+  rackCode?: string;
+  racksCount: number;
+}
+
+export async function resolveAndValidateWarehouseRackInTx(
+  tx: any,
+  opts: {
+    warehouseId?: string | null;
+    warehouseZone?: string | null;
+    rackId?: string | null;
+    branchId?: string | null;
+    requireRack?: boolean;
+    requireRackEvenIfEmpty?: boolean;
+  }
+): Promise<ResolvedWarehouseRack> {
+  const dbZones = await tx.warehouseZone.findMany({ orderBy: { code: 'asc' } });
+  const allZones: WarehouseZone[] = dbZones.map(mapPrismaZone);
+
+  const requestedWarehouseId = (opts.warehouseId || '').trim();
+  const requestedWarehouseRef = (opts.warehouseZone || '').trim();
+  const requestedRackId = (opts.rackId || '').trim();
+  const rawBranch = (opts.branchId || '').trim();
+  const effectiveBranch =
+    rawBranch && rawBranch !== '*' && rawBranch !== 'all-branches' && rawBranch !== 'all' && rawBranch !== 'branch-all'
+      ? rawBranch
+      : undefined;
+
+  let targetZone: WarehouseZone | undefined;
+  if (requestedWarehouseId) {
+    targetZone = allZones.find(z => z.id === requestedWarehouseId);
+    if (!targetZone) {
+      throw new ZoneValidationError('Selected warehouse was not found.', 404);
+    }
+  } else {
+    targetZone = findZoneForReference(requestedWarehouseRef, allZones, effectiveBranch);
+  }
+
+  if (!targetZone) {
+    if (requestedRackId) {
+      throw new ZoneValidationError('A valid warehouse must be selected before choosing a rack.', 400);
+    }
+    return {
+      warehouseCode: requestedWarehouseRef || allZones[0]?.code || 'Zone A',
+      warehouseName: requestedWarehouseRef || allZones[0]?.name || undefined,
+      racksCount: 0,
+    };
+  }
+
+  const warehouseDisplayName = targetZone.name || targetZone.warehouseName || targetZone.code;
+  const racksForWarehouse = await tx.warehouseRack.findMany({
+    where: { warehouseId: targetZone.id },
+    orderBy: { code: 'asc' },
+  });
+
+  if (requestedRackId) {
+    const ownedRack = racksForWarehouse.find((r: any) => r.id === requestedRackId);
+    if (!ownedRack) {
+      const foreignRack = await tx.warehouseRack.findUnique({
+        where: { id: requestedRackId },
+        select: { id: true, warehouseId: true },
+      });
+      if (foreignRack && foreignRack.warehouseId !== targetZone.id) {
+        throw new ZoneValidationError(
+          `Selected rack does not belong to warehouse "${warehouseDisplayName}".`,
+          400
+        );
+      }
+      throw new ZoneValidationError('Selected rack was not found.', 404);
+    }
+
+    return {
+      warehouseId: targetZone.id,
+      warehouseCode: targetZone.code,
+      warehouseName: warehouseDisplayName,
+      warehouseBranchId: targetZone.branchId,
+      warehouseBranchName: targetZone.branchName,
+      rackId: ownedRack.id,
+      rackName: ownedRack.name,
+      rackCode: ownedRack.code,
+      racksCount: racksForWarehouse.length,
+    };
+  }
+
+  if (opts.requireRack) {
+    if (racksForWarehouse.length > 0) {
+      throw new ZoneValidationError(
+        `Rack selection is required for warehouse "${warehouseDisplayName}".`,
+        400
+      );
+    }
+    if (opts.requireRackEvenIfEmpty) {
+      throw new ZoneValidationError(
+        `Warehouse "${warehouseDisplayName}" has no racks configured. Please add a rack in Warehouse Configuration first.`,
+        400
+      );
+    }
+  }
+
+  return {
+    warehouseId: targetZone.id,
+    warehouseCode: targetZone.code,
+    warehouseName: warehouseDisplayName,
+    warehouseBranchId: targetZone.branchId,
+    warehouseBranchName: targetZone.branchName,
+    racksCount: racksForWarehouse.length,
+  };
 }

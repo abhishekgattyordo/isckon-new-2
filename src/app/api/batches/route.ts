@@ -7,6 +7,11 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, error: 'Authentication required.' }, { status: 401 });
+    }
+
     const url = new URL(req.url);
     const branchId = url.searchParams.get('branchId') || req.headers.get('x-branch-id') || undefined;
     const sku = url.searchParams.get('sku') || undefined;

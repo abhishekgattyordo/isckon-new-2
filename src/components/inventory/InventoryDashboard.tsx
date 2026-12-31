@@ -182,8 +182,18 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
 
     const productBatches = batches ? batches.filter(b => b.sku === p.sku) : [];
     const editionMatch = productBatches.some(b => b.edition ? b.edition.toLowerCase().includes(q) : false);
+    const locationMatch =
+      (p.warehouseName || '').toLowerCase().includes(q) ||
+      (p.rackName || '').toLowerCase().includes(q) ||
+      (p.rackCode || '').toLowerCase().includes(q) ||
+      productBatches.some(
+        b =>
+          (b.warehouseName || '').toLowerCase().includes(q) ||
+          (b.rackName || '').toLowerCase().includes(q) ||
+          (b.rackCode || '').toLowerCase().includes(q)
+      );
 
-    return nameMatch || skuMatch || barcodeMatch || categoryMatch || batchNoMatch || supplierMatch || editionMatch;
+    return nameMatch || skuMatch || barcodeMatch || categoryMatch || batchNoMatch || supplierMatch || editionMatch || locationMatch;
   });
 
   // Filtered movements for Audit Trail Tab
@@ -201,8 +211,13 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
     const refMatch = m.referenceNo.toLowerCase().includes(q);
     const opMatch = m.operator.toLowerCase().includes(q);
     const batchMatch = m.batchNo ? m.batchNo.toLowerCase().includes(q) : false;
+    const whMatch = m.warehouseName ? m.warehouseName.toLowerCase().includes(q) : false;
+    const rackMatch =
+      (m.rackName || '').toLowerCase().includes(q) ||
+      (m.fromRackName || '').toLowerCase().includes(q) ||
+      (m.toRackName || '').toLowerCase().includes(q);
 
-    return matchesType && (productMatch || skuMatch || refMatch || opMatch || batchMatch);
+    return matchesType && (productMatch || skuMatch || refMatch || opMatch || batchMatch || whMatch || rackMatch);
   });
 
   // Pagination calculation for Audit Trail Tab
@@ -215,6 +230,35 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
   );
   const auditStartIndex = totalAuditItems === 0 ? 0 : (currentAuditPage - 1) * auditPageSize + 1;
   const auditEndIndex = Math.min(currentAuditPage * auditPageSize, totalAuditItems);
+
+  const resolveProductWarehouseRack = (prod: Product, activeB?: InventoryBatch) => {
+    const zoneRef =
+      (selectedZoneId !== 'all' && activeZone)
+        ? activeZone
+        : ((activeB?.warehouseId ? zones.find(z => z.id === activeB.warehouseId) : undefined) ||
+           (prod.warehouseId ? zones.find(z => z.id === prod.warehouseId) : undefined) ||
+           findZoneForReference(activeB?.warehouseZone || prod.warehouseZone, zones, prod.branchId));
+    const warehouseLabel =
+      (selectedZoneId !== 'all' && activeZone
+        ? (activeZone.warehouseName || activeZone.name || activeZone.code)
+        : undefined) ||
+      activeB?.warehouseName ||
+      prod.warehouseName ||
+      zoneRef?.warehouseName ||
+      zoneRef?.name ||
+      zoneRef?.code ||
+      (prod.warehouseZone || '').split('—')[0] ||
+      'Main Floor';
+    const rackName = activeB?.rackName || prod.rackName || '';
+    const rackCode = activeB?.rackCode || prod.rackCode || '';
+    const rackLabel = rackName ? `${rackName}${rackCode ? ` (${rackCode})` : ''}` : '';
+    const distinctRacks = new Set(
+      (batches || [])
+        .filter(b => b.sku === prod.sku && Number(b.remainingQuantity) > 0 && b.rackName)
+        .map(b => b.rackId || b.rackName!)
+    );
+    return { warehouseLabel, rackLabel, extraRacks: Math.max(0, distinctRacks.size - 1), zoneCode: zoneRef?.code };
+  };
 
   const getTempBadge = (type: string) => {
     switch (type) {
@@ -836,6 +880,20 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                                 </span>
                               </div>
                             </div>
+
+                            {(() => {
+                              const loc = resolveProductWarehouseRack(prod, activeBatch);
+                              return (
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-[10px] font-mono">
+                                  <span className="text-slate-600 dark:text-slate-300 font-semibold truncate" title={loc.warehouseLabel}>
+                                    {loc.warehouseLabel}
+                                  </span>
+                                  <span className="text-indigo-600 dark:text-indigo-400 font-bold truncate" title={loc.rackLabel || 'No rack assigned'}>
+                                    {loc.rackLabel ? `Rack: ${loc.rackLabel}${loc.extraRacks > 0 ? ` (+${loc.extraRacks})` : ''}` : 'No rack assigned'}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -892,7 +950,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                       <tr className="bg-slate-50 dark:bg-slate-950 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                         <th className="p-3.5">Product & SKU</th>
                         <th className="p-3.5">Batch Tag</th>
-                        <th className="p-3.5">Zone</th>
+                        <th className="p-3.5">Warehouse & Rack</th>
                         <th className="p-3.5 text-right">Balance</th>
                         <th className="p-3.5 text-right">Cost Price</th>
                         <th className="p-3.5 text-right">Selling Price</th>
@@ -951,10 +1009,22 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                                 )}
                               </div>
                             </td>
-                            <td className="p-3.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                              {selectedZoneId !== 'all'
-                                ? activeZone?.code
-                                : (findZoneForReference(prod.warehouseZone, zones, prod.branchId)?.code || prod.warehouseZone || activeZone?.code)}
+                            <td className="p-3.5 text-[11px]">
+                              {(() => {
+                                const loc = resolveProductWarehouseRack(prod, activeBatch);
+                                return (
+                                  <div>
+                                    <div className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[160px]" title={loc.warehouseLabel}>
+                                      {loc.warehouseLabel}
+                                    </div>
+                                    <div className="font-mono text-[10px] text-indigo-600 dark:text-indigo-400 truncate max-w-[160px]" title={loc.rackLabel || 'No rack assigned'}>
+                                      {loc.rackLabel
+                                        ? `Rack: ${loc.rackLabel}${loc.extraRacks > 0 ? ` (+${loc.extraRacks})` : ''}`
+                                        : (loc.zoneCode || 'No rack assigned')}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="p-3.5 text-right font-mono font-bold text-slate-900 dark:text-white">
                               {scopeQty} Units
@@ -1240,8 +1310,25 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ initialT
                         }`}>
                           {mov.qtyDelta > 0 ? `+${mov.qtyDelta}` : mov.qtyDelta} UNIT
                         </span>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {mov.toZone ? `TO ${(mov.toZone || '').split('—')[0]}` : ''} {mov.fromZone ? `FROM ${(mov.fromZone || '').split('—')[0]}` : ''}
+                        <div className="text-[10px] text-slate-400 font-mono text-right">
+                          {mov.warehouseName && (
+                            <span className="block font-semibold text-slate-700 dark:text-slate-300">{mov.warehouseName}</span>
+                          )}
+                          {(mov.toRackName || mov.fromRackName || mov.rackName) && (
+                            <span className="block text-indigo-600 dark:text-indigo-400 font-semibold">
+                              {mov.toRackName
+                                ? `To Rack: ${mov.toRackName}`
+                                : mov.fromRackName
+                                ? `From Rack: ${mov.fromRackName}`
+                                : `Rack: ${mov.rackName}${mov.rackCode ? ` (${mov.rackCode})` : ''}`}
+                            </span>
+                          )}
+                          {(mov.toZone || mov.fromZone) && (
+                            <span>
+                              {mov.toZone ? `TO ${(mov.toZone || '').split('—')[0]}` : ''}{' '}
+                              {mov.fromZone ? `FROM ${(mov.fromZone || '').split('—')[0]}` : ''}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
